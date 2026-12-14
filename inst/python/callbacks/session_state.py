@@ -42,6 +42,8 @@ def _evict_idle_sessions(
     if now_ts - _last_cleanup_ts < SESSION_CLEANUP_INTERVAL_SECONDS:
         return
     _last_cleanup_ts = now_ts
+    from data.study_drafts import cleanup_drafts
+    cleanup_drafts(SESSION_IDLE_TIMEOUT_SECONDS)
 
     expired_sessions = [
         session_id
@@ -76,6 +78,8 @@ def touch_session(
     """Mark a session active and opportunistically run idle cleanup."""
     now_ts = time.time()
     if session_id:
+        from data.study_drafts import touch_draft_session
+        touch_draft_session(session_id)
         is_new_session = session_id not in _sessions_seen_since_restart
         _sessions_seen_since_restart.add(session_id)
         _session_last_seen[session_id] = now_ts

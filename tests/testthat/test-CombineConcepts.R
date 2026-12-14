@@ -1,5 +1,18 @@
 library(CohortContrast)
 
+test_that("calculateMedianTransitions keeps median transition type stable", {
+  transition_data <- data.frame(
+    PERSON_ID = c(1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7),
+    CONCEPT_ID = c(1, 2, 1, 2, 1, 2, 3, 4, 3, 4, 5, 6, 5, 6),
+    TIME_TO_EVENT = I(list(0L, 2L, 0L, 2L, 0L, 2L, 0L, 1L, 0L, 2L, 0L, 1L, 0L, 2L))
+  )
+
+  result <- CohortContrast:::calculateMedianTransitions(transition_data)
+
+  expect_type(result$MEDIAN_TRANSITION_TIME, "double")
+  expect_equal(result$MEDIAN_TRANSITION_TIME, c(2, 1.5, 1.5))
+})
+
 test_that("automaticHierarchyCombineConcepts does not map parent to itself or misalign concept names", {
   study <- structure(
     list(

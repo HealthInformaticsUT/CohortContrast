@@ -1,6 +1,9 @@
 ^.*\.Rproj$
 ^\.Rproj\.user$
 ^doc$
+^docs$
+^release-candidate$
+^cran-comments\.md$
 ^Meta$
 ^_pkgdown\.yml$
 ^packages$
@@ -11,6 +14,7 @@
 ^\.Renviron$
 ^\.git$
 ^\.gitignore$
+^\.github$
 ^\.\.Rcheck$
 ^CohortContrast\.Rcheck$
 ^tests/testthat/Eunomia$

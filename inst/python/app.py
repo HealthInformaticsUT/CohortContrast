@@ -76,7 +76,6 @@ import pandas as pd
 from collections import OrderedDict
 import dash
 import dash_bootstrap_components as dbc
-import diskcache
 import plotly.graph_objects as go
 
 # =============================================================================
@@ -84,7 +83,7 @@ import plotly.graph_objects as go
 # =============================================================================
 
 from data.loader import load_study_summaries
-from data.cache import initialize_disk_cache
+from data.cache import initialize_disk_cache, ProcessViewMirror
 from data.occurrence_metrics import calculate_median_first_occurrence, calculate_ordinal_medians
 from utils.helpers import (
     normalize_concept_id as _normalize_concept_id,
@@ -110,17 +109,19 @@ from callbacks.view_state import register_view_state_callbacks
 DATA_DIR = Path(os.environ.get("CONTRAST_VIEWER_DATA_DIR", 
                                Path.cwd()))
 
-# Initialize disk cache for background callbacks
-cache = diskcache.Cache("./cache")
-# Initialize data cache system
-initialize_disk_cache("./cache")
+# Original disk studies may use the disposable data cache. Background callback
+# outputs have their own RAM transport, including edited dashboard statistics.
+cache = initialize_disk_cache("./cache")
+from data.study_drafts import configure_drafts
+from utils.background import SpawnDiskcacheManager
+configure_drafts(cache, DATA_DIR)
 
 # Initialize the Dash app with Bootstrap theme
 app = dash.Dash(
     __name__, 
     suppress_callback_exceptions=True, 
     external_stylesheets=[dbc.themes.BOOTSTRAP],
-    background_callback_manager=dash.DiskcacheManager(cache)
+    background_callback_manager=SpawnDiskcacheManager()
 )
 
 # Add custom CSS for button hover effects
@@ -177,7 +178,7 @@ if RUN_MODE != "simple":
     print(f"Loaded {len(study_summaries_df)} studies from {DATA_DIR}")
 
 # Store loaded parquet data (lazy loading)
-loaded_parquet_data: Dict[str, Dict[str, pd.DataFrame]] = {}
+loaded_parquet_data: Dict[str, Dict[str, pd.DataFrame]] = ProcessViewMirror(DATA_DIR)
 
 # Store for tracking which concepts are shown/hidden in dashboard
 dashboard_show_state: Dict[str, Dict[int, bool]] = {}
@@ -211,7 +212,7 @@ app.layout = build_app_layout(default_study)
 # Callbacks
 # =============================================================================
 
-register_study_callbacks(app, study_summaries_df, default_study)
+register_study_callbacks(app, study_summaries_df, default_study, data_dir=DATA_DIR)
 
 
 register_data_loading_callbacks(

@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Set
 import pandas as pd
 
 from utils.helpers import is_ordinal_concept as _is_ordinal_concept
-from utils.helpers import normalize_concept_id as _normalize_concept_id
+from data.occurrences import concept_row_key
 
 _dashboard_show_state: Optional[Dict[str, Dict[int, bool]]] = None
 
@@ -57,7 +57,7 @@ def apply_filters_to_data(
 
             row["_show"] = matches_target and matches_ratio and matches_heritage
 
-            concept_id = row.get("_concept_id")
+            concept_id = row.get("_row_id", row.get("_concept_id"))
             if concept_id is not None:
                 if selected_study not in dashboard_show_state:
                     dashboard_show_state[selected_study] = {}
@@ -78,7 +78,7 @@ def apply_filters_to_data(
         if selected_study not in dashboard_show_state:
             dashboard_show_state[selected_study] = {}
 
-        concept_ids = df["_concept_id"].dropna()
+        concept_ids = df["_row_id" if "_row_id" in df else "_concept_id"].dropna()
         show_values = df.loc[concept_ids.index, "_show"]
         for idx, concept_id in concept_ids.items():
             dashboard_show_state[selected_study][concept_id] = bool(show_values.loc[idx])
@@ -102,34 +102,28 @@ def filter_ordinal_concepts_for_filtered_mains(
     for row in updated_data:
         if not _is_ordinal_concept(row) and row.get("_show", False):
             main_concept_id = row.get("CONCEPT_ID")
-            main_heritage = row.get("HERITAGE")
 
             if main_concept_id is not None:
-                main_concept_id_normalized = _normalize_concept_id(main_concept_id)
-                heritage_key = str(main_heritage) if main_heritage is not None and pd.notna(main_heritage) else None
-                key = (main_concept_id_normalized, heritage_key)
+                key = concept_row_key(row)[:3]
                 active_main_concepts[key] = True
 
     for ordinal_row in updated_data:
         if _is_ordinal_concept(ordinal_row):
-            ordinal_concept_id = ordinal_row.get("_concept_id")
+            ordinal_concept_id = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
             if ordinal_concept_id in manually_set_concepts:
                 continue
 
             original_concept_id = ordinal_row.get("ORIGINAL_CONCEPT_ID")
-            ordinal_heritage = ordinal_row.get("HERITAGE")
             ordinal_passes_base_filters = bool(ordinal_row.get("_show", False))
 
             ordinal_allowed = False
             if ordinal_passes_base_filters and original_concept_id is not None:
-                original_concept_id_normalized = _normalize_concept_id(original_concept_id)
-                heritage_key = str(ordinal_heritage) if ordinal_heritage is not None and pd.notna(ordinal_heritage) else None
-                key = (original_concept_id_normalized, heritage_key)
+                key = concept_row_key({**ordinal_row, "CONCEPT_ID": original_concept_id})[:3]
                 ordinal_allowed = key in active_main_concepts
 
             if not ordinal_allowed:
                 ordinal_row["_show"] = False
-                ordinal_concept_id_for_state = ordinal_row.get("_concept_id")
+                ordinal_concept_id_for_state = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
                 if ordinal_concept_id_for_state is not None:
                     if selected_study not in dashboard_show_state:
                         dashboard_show_state[selected_study] = {}
@@ -151,17 +145,14 @@ def show_ordinals_for_active_mains(
     for row in updated_data:
         if not _is_ordinal_concept(row) and row.get("_show", False):
             main_concept_id = row.get("CONCEPT_ID")
-            main_heritage = row.get("HERITAGE")
 
             if main_concept_id is not None:
-                main_concept_id_normalized = _normalize_concept_id(main_concept_id)
-                heritage_key = str(main_heritage) if main_heritage is not None and pd.notna(main_heritage) else None
-                key = (main_concept_id_normalized, heritage_key)
+                key = concept_row_key(row)[:3]
                 active_main_concepts[key] = True
 
     for ordinal_row in updated_data:
         if _is_ordinal_concept(ordinal_row):
-            ordinal_concept_id = ordinal_row.get("_concept_id")
+            ordinal_concept_id = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
             if ordinal_concept_id in manually_set_concepts:
                 continue
 
@@ -169,16 +160,13 @@ def show_ordinals_for_active_mains(
                 continue
 
             original_concept_id = ordinal_row.get("ORIGINAL_CONCEPT_ID")
-            ordinal_heritage = ordinal_row.get("HERITAGE")
 
             if original_concept_id is not None:
-                original_concept_id_normalized = _normalize_concept_id(original_concept_id)
-                heritage_key = str(ordinal_heritage) if ordinal_heritage is not None and pd.notna(ordinal_heritage) else None
-                key = (original_concept_id_normalized, heritage_key)
+                key = concept_row_key({**ordinal_row, "CONCEPT_ID": original_concept_id})[:3]
 
                 if key in active_main_concepts:
                     ordinal_row["_show"] = True
-                    ordinal_concept_id_for_state = ordinal_row.get("_concept_id")
+                    ordinal_concept_id_for_state = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
                     if ordinal_concept_id_for_state is not None:
                         if selected_study not in dashboard_show_state:
                             dashboard_show_state[selected_study] = {}
@@ -198,12 +186,12 @@ def hide_ordinals_for_active_mains(
 
     for ordinal_row in updated_data:
         if _is_ordinal_concept(ordinal_row):
-            ordinal_concept_id = ordinal_row.get("_concept_id")
+            ordinal_concept_id = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
             if ordinal_concept_id in manually_set_concepts:
                 continue
 
             ordinal_row["_show"] = False
-            ordinal_concept_id_for_state = ordinal_row.get("_concept_id")
+            ordinal_concept_id_for_state = ordinal_row.get("_row_id", ordinal_row.get("_concept_id"))
             if ordinal_concept_id_for_state is not None:
                 if selected_study not in dashboard_show_state:
                     dashboard_show_state[selected_study] = {}

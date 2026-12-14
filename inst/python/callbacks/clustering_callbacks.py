@@ -6,10 +6,12 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from dash import Input, Output, State, no_update
 
-from callbacks.common import load_study_parquet_data
+from callbacks.common import load_study_parquet_data, records_match_study, scoped_clustering_result
+from data.time_origin import read_time_origin
 from clustering.clustering import perform_patient_clustering
 from data.cache import get_or_load_clustering_file, update_cache
 from data.loader import get_available_cluster_k_values, load_clustering_file
+from callbacks.clustering_state import refresh_preserved_clustering, recluster_required
 
 
 def _normalize_summary_matrix_for_store(summary_matrix: pd.DataFrame) -> pd.DataFrame:
@@ -228,6 +230,10 @@ def _run_patient_clustering(
             pca_components=20,
             time_window=180,
             k_value=k_value,
+            occurrence_mode=parquet_data.get("_occurrence_mode", "all"),
+            named_comparison=bool(parquet_data.get("_comparison")),
+            comparison_scope={key: parquet_data.get(key) for key in ("_base_study", "_comparison", "_comparison_revision", "_source_signature")},
+            time_origin_days=read_time_origin(parquet_data),
         )
         summary_matrix_normalized = _normalize_summary_matrix_for_store(
             clustering_results["summary_matrix"]
@@ -256,6 +262,12 @@ def _run_patient_clustering(
         return None, None
 
 
+def _remember_patient_result(data_dir, selected_study, session_id, result):
+    if session_id and result and result[0] and result[0].get("patient_assignments"):
+        from data.study_drafts import remember_patient_clustering
+        remember_patient_clustering(data_dir, selected_study, session_id, result[0])
+
+
 def register_clustering_callbacks(
     app,
     *,
@@ -275,7 +287,7 @@ def register_clustering_callbacks(
         [Input("clustering-trigger-store", "data")],  # Trigger from clustering-trigger-store
         [State("dashboard-data-store", "data"),
          State("selected-study-store", "data"),
-         State("cluster-count", "value")],
+         State("cluster-count", "value"), State("session-id-store", "data")],
         prevent_initial_call='initial_duplicate'  # Allow initial call with duplicates
         # NOTE: background=True disabled due to macOS multiprocessing crashes
     )
@@ -283,7 +295,8 @@ def register_clustering_callbacks(
         clustering_trigger: Optional[float],
         dashboard_data_store: Optional[List[Dict]],
         selected_study: Optional[str],
-        cluster_count: str
+        cluster_count: str,
+        session_id=None,
     ) -> Tuple[Optional[Dict], Optional[List[str]]]:
         """
         Perform initial clustering with filtered concepts when study data is loaded.
@@ -295,6 +308,9 @@ def register_clustering_callbacks(
         logger.info(f"perform_initial_clustering called for: {selected_study}")
         
         if not clustering_trigger or not selected_study or not dashboard_data_store:
+            return None, None
+        if (isinstance(clustering_trigger, dict) and clustering_trigger.get("study") != selected_study
+                or not records_match_study(dashboard_data_store, selected_study)):
             return None, None
         parquet_data = load_study_parquet_data(
             selected_study,
@@ -320,20 +336,33 @@ def register_clustering_callbacks(
             )
             if summary_matrix is None or resolved_k is None:
                 return None, None
-            return _build_summary_clustering_result(parquet_data, summary_matrix, resolved_k)
+            return scoped_clustering_result(_build_summary_clustering_result(parquet_data, summary_matrix, resolved_k), selected_study)
 
         if "data_patients" not in parquet_data:
             return None, None
 
+        if parquet_data.get("_memory_draft"):
+            from data.study_drafts import patient_clustering_snapshot
+            previous = patient_clustering_snapshot(DATA_DIR, selected_study, session_id)
+            try:
+                result = refresh_preserved_clustering(parquet_data, dashboard_data_store, previous, selected_study)
+                result["summary_matrix"] = _summary_matrix_records(pd.DataFrame(result["summary_matrix"]))
+            except ValueError as exc:
+                logger.info("Working draft needs explicit reclustering: %s", exc)
+                result = recluster_required(selected_study)
+            return result, []
+
         concepts_to_use = _filter_initial_patient_concepts(dashboard_data_store)
         if not concepts_to_use:
             return None, None
-        return _run_patient_clustering(
+        result = scoped_clustering_result(_run_patient_clustering(
             parquet_data=parquet_data,
             concepts_to_use=concepts_to_use,
             k_value=_resolve_patient_k_value(cluster_count),
             include_mode_flag=True,
-        )
+        ), selected_study)
+        _remember_patient_result(DATA_DIR, selected_study, session_id, result)
+        return result
     
     
     @app.callback(
@@ -343,10 +372,10 @@ def register_clustering_callbacks(
          Input("cluster-count", "value"),
          Input("apply-filters-btn", "n_clicks")],
         [State("clustering-scope", "value"),
-         State("dashboard-table", "rowData"),
+         State("dashboard-table-state", "data"),
          State("selected-study-store", "data"),
          State("dashboard-data-store", "data"),
-         State("data-mode-store", "data")],
+         State("data-mode-store", "data"), State("session-id-store", "data")],
         prevent_initial_call=True
         # NOTE: background=True disabled due to macOS multiprocessing crashes
     )
@@ -358,7 +387,8 @@ def register_clustering_callbacks(
         row_data: Optional[List[Dict]],
         selected_study: Optional[str],
         dashboard_data_store: Optional[List[Dict]],
-        data_mode: Optional[str]
+        data_mode: Optional[str],
+        session_id=None,
     ) -> Tuple[Optional[Dict], Optional[List[str]]]:
         """
         Perform reclustering with concepts based on scope selection.
@@ -387,6 +417,8 @@ def register_clustering_callbacks(
             return no_update, no_update
         
         if not selected_study or not dashboard_data_store:
+            return None, None
+        if not records_match_study(dashboard_data_store, selected_study) or not records_match_study(row_data, selected_study):
             return None, None
         
         parquet_data = load_study_parquet_data(
@@ -418,7 +450,7 @@ def register_clustering_callbacks(
             )
             if summary_matrix is None or resolved_k is None:
                 return None, None
-            return _build_summary_clustering_result(parquet_data, summary_matrix, resolved_k)
+            return scoped_clustering_result(_build_summary_clustering_result(parquet_data, summary_matrix, resolved_k), selected_study)
         
         # PATIENT MODE: Perform live clustering
         if "data_patients" not in parquet_data:
@@ -439,11 +471,13 @@ def register_clustering_callbacks(
         if not concepts_to_use:
             return None, None
         
-        return _run_patient_clustering(
+        result = scoped_clustering_result(_run_patient_clustering(
             parquet_data=parquet_data,
             concepts_to_use=concepts_to_use,
             k_value=_resolve_patient_k_value(cluster_count),
             include_mode_flag=False,
-        )
+        ), selected_study)
+        _remember_patient_result(DATA_DIR, selected_study, session_id, result)
+        return result
     
     

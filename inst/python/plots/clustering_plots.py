@@ -1164,6 +1164,18 @@ def _create_trajectory_rank_matrix(
         cluster_rank[label] = {cid: i + 1 for i, (cid, _, _) in enumerate(order)}
         cluster_metrics[label] = {cid: (median, prevalence) for cid, median, prevalence in order}
 
+    def tagged(figure, rows_by_column):
+        columns = {}
+        for label, identities in rows_by_column.items():
+            ranks = overall_rank if label == 'Overall' else cluster_rank[label]
+            metrics = overall_metrics if label == 'Overall' else cluster_metrics[label]
+            columns[label] = [dict(CONCEPT_ID=cid[0], ABSTRACTION_LEVEL=cid[1], HERITAGE=cid[2],
+                OCCURRENCE=cid[3], label=concept_info[cid].get('label',concept_info[cid].get('name')),
+                rank=ranks.get(cid),median=metrics.get(cid,(None,None))[0],prevalence=metrics.get(cid,(None,None))[1])
+                for cid in identities] if all(isinstance(cid,tuple) and len(cid)==4 for cid in identities) else []
+        figure.update_layout(meta=dict(trajectory_ordering=ordering_mode,trajectory_columns=columns))
+        return figure
+
     def _wrap_text(text: str, max_chars: int = 42) -> str:
         if len(text) <= max_chars:
             return text
@@ -1278,12 +1290,15 @@ def _create_trajectory_rank_matrix(
                 if row_idx < len(ordered_items):
                     cid, median_day, prevalence_pct = ordered_items[row_idx]
                     info = concept_info.get(cid, {})
-                    concept_name = str(info.get("name", cid))
+                    concept_name = str(info.get("label", info.get("name", cid)))
                     heritage = info.get("heritage", "unknown")
                     fill_color = HERITAGE_COLORS.get(heritage, "#dddddd")
                     rank = row_idx + 1
 
                     label_html, label_font = _format_concept_label_for_cell(concept_name)
+                    if info.get('scope'):
+                        label_html, label_font = _format_concept_label_for_cell(info['name'])
+                        label_html += "<br><span style='font-size:8px'>" + info['scope'] + '</span>'
                     if col_label == "Overall":
                         rank_delta_html = "<span style='color:#666'>=0</span>"
                     else:
@@ -1352,7 +1367,7 @@ def _create_trajectory_rank_matrix(
                 fixedrange=True
             )
         )
-        return fig
+        return tagged(fig,{label:[cid for cid,_,_ in orders_by_col[label]] for label in col_labels})
     
     all_cids = set(overall_rank.keys())
     for label in cluster_labels:
@@ -1521,7 +1536,9 @@ def _create_trajectory_rank_matrix(
         is_ordinal = info.get("is_ordinal", False)
         ordinal_num = info.get("ordinal_num")
         
-        if ordering_mode == "cluster":
+        if info.get('label'):
+            concept_label = info['label']
+        elif ordering_mode == "cluster":
             concept_label = str(name)
         elif is_ordinal and ordinal_num:
             suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(ordinal_num, f"{ordinal_num}th")
@@ -1633,1452 +1650,462 @@ def _create_trajectory_rank_matrix(
             fixedrange=True
         )
     )
-    return fig
+    return tagged(fig,{label:row_cids for label in ['Overall']+cluster_labels})
 
 
-def create_trajectory_plot(
-    clustering_results: Dict,
-    data_patients: pd.DataFrame,
-    heritage_groups_order: Dict[str, List[Dict]],
-    active_concept_ids: Set[str],
-    min_prevalence_pct: int = 0,
-    ordering_mode: str = "order",
-    selected_cluster: Optional[str] = None,
-) -> go.Figure:
-    """
-    Create a trajectory visualization showing concept ordering by median time.
-    Each column shows concepts ordered by median time FOR THAT COLUMN.
-    Concept names are displayed on each cell.
-    
-    Uses summary_matrix from clustering_results when available to ensure
-    consistency with composite plot cluster columns (both use the same
-    pre-computed data from clustering).
-    
-    Args:
-        clustering_results: Dictionary with patient_assignments, summary_matrix, and cluster info
-        data_patients: DataFrame with patient-concept TIME_TO_EVENT data (fallback)
-        heritage_groups_order: Dictionary mapping heritage to list of items in display order
-        active_concept_ids: Set of active concept IDs to include
-        min_prevalence_pct: Minimum prevalence percentage (0-100) to include concept
-        ordering_mode: One of "order", "cluster", "movers", "stable"
-        selected_cluster: Selected cluster label ("C1", "C2", etc.) for cluster ordering mode
-        
-    Returns:
-        Plotly figure with trajectory visualization
-    """
-    # Get patient assignments
-    patient_assignments = clustering_results.get('patient_assignments', [])
-    if isinstance(patient_assignments, list):
-        patient_assignments = pd.DataFrame(patient_assignments) if patient_assignments else pd.DataFrame()
-    
-    optimal_k = clustering_results.get('optimal_cluster_count', 2)
-    
-    # Get summary_matrix from clustering results for consistent prevalence calculations
-    # Using the same pre-computed data ensures consistency with the composite plot's cluster columns
-    summary_matrix_data = clustering_results.get('summary_matrix', [])
-    if isinstance(summary_matrix_data, list):
-        summary_matrix = pd.DataFrame(summary_matrix_data) if summary_matrix_data else pd.DataFrame()
-    else:
-        summary_matrix = summary_matrix_data if isinstance(summary_matrix_data, pd.DataFrame) else pd.DataFrame()
-    
-    if patient_assignments.empty:
-        fig = go.Figure()
-        fig.update_layout(
-            height=200,
-            showlegend=False,
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            annotations=[dict(
-                text="No clustering data available",
-                x=0.5, y=0.5,
-                xref="paper", yref="paper",
-                showarrow=False,
-                font=dict(size=14)
-            )]
-        )
-        return fig
-    
-    # Filter to target cohort only
-    df_target = data_patients[data_patients["COHORT_DEFINITION_ID"] == "target"].copy()
-    
-    # Helper function to get first occurrence time
-    def get_first_occurrence(time_list):
-        if time_list is None:
-            return None
-        if isinstance(time_list, np.ndarray):
-            if time_list.size == 0:
-                return None
-            valid_times = time_list[~np.isnan(time_list)]
-            return float(np.min(valid_times)) if valid_times.size > 0 else None
-        if isinstance(time_list, (list, tuple)):
-            valid_times = [t for t in time_list if t is not None and not (isinstance(t, (int, float)) and pd.isna(t))]
-            return float(min(valid_times)) if valid_times else None
-        if isinstance(time_list, (int, float)) and not pd.isna(time_list):
-            return float(time_list)
-        return None
-    
-    # Build concept info from heritage_groups_order
-    concept_info = {}  # concept_id -> {name, heritage, is_ordinal, original_id, ordinal_num}
-    main_concepts_with_ordinals = set()  # Track main concepts that have ordinals
-    
-    # First pass: identify main concepts that have ordinals
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            is_ordinal = concept.get("IS_ORDINAL", False)
-            if is_ordinal:
-                original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                if original_id:
-                    main_concepts_with_ordinals.add(_normalize_concept_id(original_id))
-    
-    # Second pass: build concept_info, excluding main concepts that have ordinals
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-            if concept_id:
-                norm_id = _normalize_concept_id(concept_id)
-                if norm_id in active_concept_ids:
-                    name = concept.get("CONCEPT_NAME") or concept.get("_display_name", str(concept_id))
-                    is_ordinal = concept.get("IS_ORDINAL", False)
-                    original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                    
-                    # Skip main concepts that have ordinals (to avoid duplicates)
-                    if not is_ordinal and norm_id in main_concepts_with_ordinals:
-                        continue
-                    
-                    # Extract ordinal number from name or concept_id
-                    ordinal_num = None
-                    if is_ordinal:
-                        # Try to extract from concept_id suffix (e.g., 19096753002 -> 2)
-                        if original_id:
-                            orig_norm = _normalize_concept_id(original_id)
-                            if norm_id.startswith(orig_norm) and len(norm_id) > len(orig_norm):
-                                try:
-                                    ordinal_num = int(norm_id[len(orig_norm):])
-                                except ValueError:
-                                    pass
-                        # Fallback: try to extract from name
-                        if ordinal_num is None:
-                            for i in range(1, 10):
-                                if f"≥{i}" in name or f">={i}" in name or f"({i})" in name:
-                                    ordinal_num = i
-                                    break
-                    
-                    concept_info[norm_id] = {
-                        'name': name,
-                        'heritage': heritage,
-                        'is_ordinal': is_ordinal,
-                        'original_id': _normalize_concept_id(original_id) if original_id else None,
-                        'ordinal_num': ordinal_num,
-                    }
-    
-    
-    if not concept_info:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        return fig
-    
-    # Get cluster assignments
-    cluster_map = {}  # person_id -> cluster_index (0-based)
-    for _, row in patient_assignments.iterrows():
-        patient_id = row['patient_id']
-        cluster_label = row['cluster']  # Format: 'C1', 'C2', etc.
-        cluster_idx = int(cluster_label[1:]) - 1
-        cluster_map[patient_id] = cluster_idx
-    
-    # Calculate median first occurrence and patient count for each concept per group
-    def calculate_concept_stats(patient_ids: Set[int]) -> Dict[str, Dict]:
-        """Calculate median time and patient count for each concept (including ordinals)."""
-        times_by_concept = {}
-        patients_by_concept = {}
-        
-        # Build a map of original concept IDs to their TIME_TO_EVENT data per patient
-        # This is needed for ordinal calculations
-        patient_concept_times = {}  # {person_id: {concept_id: [times]}}
-        
-        for _, row in df_target.iterrows():
-            person_id = row['PERSON_ID']
-            if person_id not in patient_ids:
+def _trajectory_concepts(heritage_groups_order, active_concept_ids):
+    """Keep the clinical family and public occurrence independent of its label."""
+    from callbacks.composite_cluster_columns import _canonical_row, _key
+    from utils.helpers import format_heritage_label
+    active = {_normalize_concept_id(value) for value in active_concept_ids}
+    concepts = {}
+    for heritage, rows in heritage_groups_order.items():
+        for source in rows:
+            row = _canonical_row(source, heritage)
+            if row['CONCEPT_ID'] not in active and row['_raw_id'] not in active:
                 continue
-            
-            raw_concept_id = _normalize_concept_id(row['CONCEPT_ID'])
-            time_list = row.get('TIME_TO_EVENT', [])
-            
-            # Get all valid times for this person-concept
-            if isinstance(time_list, np.ndarray):
-                valid_times = sorted([t for t in time_list if not np.isnan(t)])
-            elif isinstance(time_list, (list, tuple)):
-                valid_times = sorted([t for t in time_list if t is not None and not (isinstance(t, (int, float)) and pd.isna(t))])
-            elif isinstance(time_list, (int, float)) and not pd.isna(time_list):
-                valid_times = [float(time_list)]
-            else:
-                valid_times = []
-            
-            if valid_times:
-                if person_id not in patient_concept_times:
-                    patient_concept_times[person_id] = {}
-                patient_concept_times[person_id][raw_concept_id] = valid_times
-        
-        # Now calculate stats for each concept in concept_info
-        for cid, info in concept_info.items():
-            is_ordinal = info.get('is_ordinal', False)
-            original_id = info.get('original_id')
-            ordinal_num = info.get('ordinal_num')
-            
-            times_list = []
-            patients_set = set()
-            
-            if is_ordinal and original_id and ordinal_num:
-                # For ordinals, look up the original concept and get the Nth occurrence
-                for person_id in patient_ids:
-                    if person_id not in patient_concept_times:
-                        continue
-                    person_times = patient_concept_times[person_id].get(original_id, [])
-                    if len(person_times) >= ordinal_num:
-                        times_list.append(person_times[ordinal_num - 1])
-                        patients_set.add(person_id)
-            else:
-                # For main concepts, get first occurrence
-                for person_id in patient_ids:
-                    if person_id not in patient_concept_times:
-                        continue
-                    person_times = patient_concept_times[person_id].get(cid, [])
-                    if person_times:
-                        times_list.append(person_times[0])  # First occurrence
-                        patients_set.add(person_id)
-            
-            if times_list:
-                total_patients = len(patient_ids)
-                prev_pct = (len(patients_set) / total_patients * 100) if total_patients > 0 else 0
-                times_by_concept[cid] = times_list
-                patients_by_concept[cid] = patients_set
-        
-        result = {}
-        total_patients = len(patient_ids)
-        for cid, times in times_by_concept.items():
-            prev_pct = (len(patients_by_concept[cid]) / total_patients * 100) if total_patients > 0 else 0
-            result[cid] = {
-                'median': np.median(times),
-                'count': len(patients_by_concept[cid]),
-                'prevalence': prev_pct
-            }
-        return result
-    
-    # Build cluster_patient_counts first (needed regardless of data source)
-    cluster_patient_counts = {}
-    for cluster in range(optimal_k):
-        cluster_patients = {pid for pid, c in cluster_map.items() if c == cluster}
-        cluster_patient_counts[cluster] = len(cluster_patients)
-    
-    # Try to use summary_matrix data for cluster stats (ensures consistency with composite plot)
-    # Using the same pre-computed data avoids recalculating and ensures consistency
-    cluster_stats = {}
-    summary_matrix_used = False
-    
-    if not summary_matrix.empty and 'cluster' in summary_matrix.columns:
-        # Determine column names (may be uppercase from parquet or lowercase)
-        concept_id_col = 'CONCEPT_ID' if 'CONCEPT_ID' in summary_matrix.columns else 'concept_id'
-        prevalence_col = 'prevalence'
-        median_col = 'time_median' if 'time_median' in summary_matrix.columns else 'median_days'
-        
-        if concept_id_col in summary_matrix.columns and prevalence_col in summary_matrix.columns:
-            # Build stats from summary_matrix
-            for cluster_idx in range(optimal_k):
-                cluster_label = f'C{cluster_idx + 1}'
-                cluster_stats[cluster_idx] = {}
-                
-                cluster_rows = summary_matrix[summary_matrix['cluster'] == cluster_label]
-                for _, row in cluster_rows.iterrows():
-                    cid = _normalize_concept_id(row.get(concept_id_col, ''))
-                    # Only include concepts that are in our active concept_info
-                    if cid in concept_info:
-                        prevalence = row.get(prevalence_col, 0)
-                        # summary_matrix stores prevalence as decimal (0-1), convert to percentage
-                        prevalence_pct = prevalence * 100 if prevalence <= 1 else prevalence
-                        median_time = row.get(median_col)
-                        
-                        if median_time is not None and not pd.isna(median_time):
-                            cluster_stats[cluster_idx][cid] = {
-                                'median': median_time,
-                                'prevalence': prevalence_pct,
-                                'count': 0  # Not available from summary_matrix
-                            }
-            
-            summary_matrix_used = True
-    
-    # Fall back to calculating from patient data if summary_matrix not available
-    if not summary_matrix_used:
-        for cluster in range(optimal_k):
-            cluster_patients = {pid for pid, c in cluster_map.items() if c == cluster}
-            cluster_stats[cluster] = calculate_concept_stats(cluster_patients)
-    
-    # Calculate overall stats
-    # For overall, we need to calculate weighted average from cluster stats
-    all_patient_ids = set(cluster_map.keys())
-    
-    if summary_matrix_used:
-        # Calculate overall from cluster stats (weighted by cluster size)
-        overall_stats = {}
-        total_patients = len(all_patient_ids)
-        
-        for cid in concept_info.keys():
-            medians = []
-            total_weight = 0
-            weighted_prev = 0
-            
-            for cluster_idx in range(optimal_k):
-                if cid in cluster_stats[cluster_idx]:
-                    stats = cluster_stats[cluster_idx][cid]
-                    count = cluster_patient_counts[cluster_idx]
-                    medians.append((stats['median'], count))
-                    weighted_prev += stats['prevalence'] * count
-                    total_weight += count
-            
-            if medians:
-                weighted_median = sum(m * w for m, w in medians) / sum(w for _, w in medians)
-                avg_prevalence = weighted_prev / total_weight if total_weight > 0 else 0
-                overall_stats[cid] = {
-                    'median': weighted_median,
-                    'prevalence': avg_prevalence,
-                    'count': 0
-                }
-    else:
-        overall_stats = calculate_concept_stats(all_patient_ids)
-    
-    overall_order = _sort_trajectory_items(overall_stats, concept_info, min_prevalence_pct=min_prevalence_pct)
-    cluster_orders = {
-        f"C{c + 1}": _sort_trajectory_items(cluster_stats[c], concept_info, min_prevalence_pct=min_prevalence_pct)
-        for c in range(optimal_k)
-    }
-    cluster_labels = [f"C{c + 1}" for c in range(optimal_k)]
-    cluster_counts = {f"C{c + 1}": cluster_patient_counts[c] for c in range(optimal_k)}
-    
-    return _create_trajectory_rank_matrix(
-        concept_info=concept_info,
-        overall_order=overall_order,
-        cluster_orders=cluster_orders,
-        cluster_labels=cluster_labels,
-        cluster_counts=cluster_counts,
-        min_prevalence_pct=min_prevalence_pct,
-        ordering_mode=ordering_mode,
-        preferred_cluster=selected_cluster,
-    )
+            if row['ABSTRACTION_LEVEL'] is None:
+                row['ABSTRACTION_LEVEL'] = '-1'
+            identity = _key(row)
+            name = source.get('CONCEPT_NAME') or source.get('_display_name') or row['CONCEPT_ID']
+            concepts.setdefault(identity, dict(name=str(name), heritage=row['HERITAGE'], row=row,
+                is_ordinal=False, ordinal_num=row['OCCURRENCE']))
+    names = {name:sum(info['name'] == name for info in concepts.values()) for name in {info['name'] for info in concepts.values()}}
+    for identity, info in concepts.items():
+        n = identity[3]
+        if names[info['name']] > 1:
+            scope = f"{format_heritage_label(info['heritage'])}; level {identity[1]}; occurrence {n or 'All'}"
+            info['scope'] = scope
+            info['label'] = f"{info['name']} [{scope}]"
+        else:
+            info['label'] = info['name'] + (f' (occurrence {n})' if n is not None else '')
+    labels = [info['label'] for info in concepts.values()]
+    for identity, info in concepts.items():
+        if labels.count(info['label']) > 1:
+            info['label'] += f' [concept {identity[0]}]'
+            info['scope'] = info.get('scope','') + f'; concept {identity[0]}'
+    return concepts
 
 
-def create_overlap_plot(
-    clustering_results: Dict,
-    data_patients: pd.DataFrame,
-    heritage_groups_order: Dict[str, List[Dict]],
-    active_concept_ids: Set[str],
-    selected_group: str = "overall",  # "overall", "cluster_1", "cluster_2", etc.
-    metric: str = "jaccard"  # "jaccard" or "correlation"
-) -> go.Figure:
-    """
-    Create a concept overlap/co-occurrence matrix heatmap.
-    
-    Shows how often concepts co-occur in the same patients within a cluster.
-    Uses Jaccard index: |A ∩ B| / |A ∪ B|
-    
-    Args:
-        clustering_results: Dictionary with patient_assignments, optimal_k, etc.
-        data_patients: DataFrame with PERSON_ID, CONCEPT_ID, COHORT_DEFINITION_ID
-        heritage_groups_order: Dictionary mapping heritage to list of concept items
-        active_concept_ids: Set of normalized concept IDs to include
-        selected_group: Which group to analyze ("overall" or "cluster_N")
-        metric: "jaccard" for Jaccard index, "correlation" for phi coefficient
-        
-    Returns:
-        Plotly figure with overlap heatmap
-    """
-    if not clustering_results or data_patients.empty:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No data available", x=0.5, y=0.5, 
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Get patient assignments
-    patient_assignments_data = clustering_results.get('patient_assignments', [])
-    if isinstance(patient_assignments_data, list):
-        patient_assignments = pd.DataFrame(patient_assignments_data) if patient_assignments_data else pd.DataFrame()
-    else:
-        patient_assignments = patient_assignments_data
-    
-    optimal_k = clustering_results.get('optimal_k', 0)
-    
-    if patient_assignments.empty:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No clustering data available", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Build cluster map
-    cluster_map = {}  # person_id -> cluster_index (0-based)
-    for _, row in patient_assignments.iterrows():
-        patient_id = row['patient_id']
-        cluster_label = row['cluster']  # Format: 'C1', 'C2', etc.
-        cluster_idx = int(cluster_label[1:]) - 1
-        cluster_map[patient_id] = cluster_idx
-    
-    # Determine which patients to analyze
-    df_target = data_patients[data_patients['COHORT_DEFINITION_ID'] == 'target'].copy()
-    
-    if selected_group == "overall":
-        target_patient_ids = set(df_target['PERSON_ID'].unique())
-    else:
-        # Parse cluster number from "cluster_1", "cluster_2", etc.
-        try:
-            cluster_num = int(selected_group.split("_")[1]) - 1  # 0-indexed
-            target_patient_ids = {pid for pid, c in cluster_map.items() if c == cluster_num}
-        except (ValueError, IndexError):
-            target_patient_ids = set(df_target['PERSON_ID'].unique())
-    
-    # Build concept info and patient-concept mapping
-    concept_info = {}  # concept_id -> {name, heritage}
-    main_concepts_with_ordinals = set()
-    
-    # First pass: find main concepts with ordinals
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            is_ordinal = concept.get("IS_ORDINAL", False)
-            if is_ordinal:
-                original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                if original_id:
-                    main_concepts_with_ordinals.add(_normalize_concept_id(original_id))
-    
-    # Second pass: build concept_info (skip main concepts that have ordinals)
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-            if concept_id:
-                norm_id = _normalize_concept_id(concept_id)
-                if norm_id in active_concept_ids:
-                    is_ordinal = concept.get("IS_ORDINAL", False)
-                    
-                    # Skip main concepts that have ordinals
-                    if not is_ordinal and norm_id in main_concepts_with_ordinals:
-                        continue
-                    
-                    name = concept.get("CONCEPT_NAME") or concept.get("_display_name", str(concept_id))
-                    ordinal_num = None
-                    if is_ordinal:
-                        original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                        if original_id:
-                            orig_norm = _normalize_concept_id(original_id)
-                            if norm_id.startswith(orig_norm) and len(norm_id) > len(orig_norm):
-                                try:
-                                    ordinal_num = int(norm_id[len(orig_norm):])
-                                except ValueError:
-                                    pass
-                    
-                    if is_ordinal and ordinal_num:
-                        ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(ordinal_num, f"{ordinal_num}th")
-                        display_name = f"{name[:25]}... ({ordinal_suffix})" if len(name) > 25 else f"{name} ({ordinal_suffix})"
-                    else:
-                        display_name = f"{name[:30]}..." if len(name) > 30 else name
-                    
-                    concept_info[norm_id] = {
-                        'name': name,
-                        'display_name': display_name,
-                        'heritage': heritage,
-                        'is_ordinal': is_ordinal,
-                        'ordinal_num': ordinal_num,
-                        'original_id': _normalize_concept_id(concept.get("ORIGINAL_CONCEPT_ID")) if concept.get("ORIGINAL_CONCEPT_ID") else None
-                    }
-    
-    if not concept_info:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No concepts to display", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Build patient -> concepts mapping (which concepts each patient has)
-    patient_concepts = {}  # person_id -> set of concept_ids
-    
-    for _, row in df_target.iterrows():
-        person_id = row['PERSON_ID']
-        if person_id not in target_patient_ids:
+def _trajectory_cluster_stats(matrix, concepts, cluster_labels, occurrence_mode=None):
+    """Read exact saved statistics; ambiguous legacy scope stays unavailable."""
+    from callbacks.composite_cluster_columns import _canonical_row, _scoped_row, _key
+    from data.occurrences import occurrence_number
+    stats = {label:{} for label in cluster_labels}
+    if matrix.empty or 'cluster' not in matrix or not {'CONCEPT_ID','concept_id'} & set(matrix):
+        return stats, False
+    references = [info['row'] for info in concepts.values()]
+    buckets = {}
+    for source in matrix.to_dict('records'):
+        record = dict(source)
+        if occurrence_mode is not None and occurrence_number(occurrence_mode) is not None and 'OCCURRENCE' not in record:
+            record['OCCURRENCE'] = occurrence_number(occurrence_mode)
+        row = _scoped_row(_canonical_row(record, references=references), references)
+        if row is None or _key(row) not in concepts:
             continue
-        
-        raw_concept_id = _normalize_concept_id(row['CONCEPT_ID'])
-        time_list = row.get('TIME_TO_EVENT', [])
-        
-        # Count occurrences
-        if isinstance(time_list, np.ndarray):
-            num_occurrences = len([t for t in time_list if not np.isnan(t)])
-        elif isinstance(time_list, (list, tuple)):
-            num_occurrences = len([t for t in time_list if t is not None and not (isinstance(t, (int, float)) and pd.isna(t))])
-        elif isinstance(time_list, (int, float)) and not pd.isna(time_list):
-            num_occurrences = 1
-        else:
-            num_occurrences = 0
-        
-        if num_occurrences > 0:
-            if person_id not in patient_concepts:
-                patient_concepts[person_id] = {}
-            patient_concepts[person_id][raw_concept_id] = num_occurrences
-    
-    # Build binary matrix: which concepts each patient has
-    concept_ids = list(concept_info.keys())
-    n_concepts = len(concept_ids)
-    
-    # For each concept, get set of patients that have it
-    concept_patients = {}  # concept_id -> set of patient_ids
-    for cid, info in concept_info.items():
-        patients_with_concept = set()
-        
-        if info.get('is_ordinal') and info.get('original_id') and info.get('ordinal_num'):
-            # For ordinals, patient must have >= ordinal_num occurrences
-            orig_id = info['original_id']
-            ordinal_num = info['ordinal_num']
-            for pid, concepts in patient_concepts.items():
-                if orig_id in concepts and concepts[orig_id] >= ordinal_num:
-                    patients_with_concept.add(pid)
-        else:
-            # For main concepts
-            for pid, concepts in patient_concepts.items():
-                if cid in concepts:
-                    patients_with_concept.add(pid)
-        
-        concept_patients[cid] = patients_with_concept
-    
-    # Calculate BOTH Jaccard and Correlation matrices
-    jaccard_matrix = np.zeros((n_concepts, n_concepts))
-    corr_matrix = np.zeros((n_concepts, n_concepts))
-    
-    for i, cid_i in enumerate(concept_ids):
-        patients_i = concept_patients[cid_i]
-        for j, cid_j in enumerate(concept_ids):
-            patients_j = concept_patients[cid_j]
-            
-            if i == j:
-                jaccard_matrix[i, j] = 1.0
-                corr_matrix[i, j] = 1.0
-            else:
-                intersection = len(patients_i & patients_j)
-                union = len(patients_i | patients_j)
-                
-                # Jaccard index
-                jaccard_matrix[i, j] = intersection / union if union > 0 else 0
-                
-                # Phi coefficient (correlation)
-                n = len(target_patient_ids)
-                n_11 = intersection
-                n_10 = len(patients_i - patients_j)
-                n_01 = len(patients_j - patients_i)
-                n_00 = n - n_11 - n_10 - n_01
-                
-                denom = np.sqrt((n_11 + n_10) * (n_11 + n_01) * (n_00 + n_10) * (n_00 + n_01))
-                if denom > 0:
-                    corr_matrix[i, j] = (n_11 * n_00 - n_10 * n_01) / denom
-                else:
-                    corr_matrix[i, j] = 0
-    
-    # Create combined matrix with disjoint value bands:
-    # - Correlation (upper): -1..1 mapped to 0.00..0.49
-    # - Jaccard (lower): 0..1 mapped to 0.51..1.00
-    # - Diagonal: neutral midpoint (0.50)
-    combined_matrix = np.zeros((n_concepts, n_concepts))
-    for i in range(n_concepts):
-        for j in range(n_concepts):
-            if i == j:
-                combined_matrix[i, j] = 0.5  # Neutral diagonal
-            elif i < j:
-                # Upper triangle: Correlation mapped to 0.00..0.49
-                combined_matrix[i, j] = ((corr_matrix[i, j] + 1) / 2) * 0.49
-            else:
-                # Lower triangle: Jaccard mapped to 0.51..1.00
-                combined_matrix[i, j] = 0.51 + (jaccard_matrix[i, j] * 0.49)
-    
-    # Axis labels:
-    # - X-axis keeps existing shortened labels
-    # - Y-axis shows up to 60 characters
-    x_label_base = [concept_info[cid]['display_name'] for cid in concept_ids]
-    x_labels = _deduplicate_axis_labels(x_label_base, concept_ids, concept_info)
-
-    def build_y_label(cid):
-        info = concept_info[cid]
-        base_name = info['name']
-        if info.get('is_ordinal') and info.get('ordinal_num'):
-            ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info['ordinal_num'], f"{info['ordinal_num']}th")
-            full_label = f"{base_name} ({ordinal_suffix})"
-        else:
-            full_label = base_name
-        return f"{full_label[:60]}..." if len(full_label) > 60 else full_label
-
-    y_label_base = [build_y_label(cid) for cid in concept_ids]
-    y_labels = _deduplicate_axis_labels(y_label_base, concept_ids, concept_info)
-    # Full names for hover
-    full_names = [concept_info[cid]['name'] for cid in concept_ids]
-    
-    # Create hover text with full concept names and BOTH metrics
-    hover_text = []
-    for i, cid_i in enumerate(concept_ids):
-        row_text = []
-        for j, cid_j in enumerate(concept_ids):
-            full_name_i = full_names[i]
-            full_name_j = full_names[j]
-            # Add ordinal suffix to full names if applicable
-            info_i = concept_info[cid_i]
-            info_j = concept_info[cid_j]
-            if info_i.get('is_ordinal') and info_i.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_i['ordinal_num'], f"{info_i['ordinal_num']}th")
-                full_name_i = f"{full_name_i} ({ordinal_suffix})"
-            if info_j.get('is_ordinal') and info_j.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_j['ordinal_num'], f"{info_j['ordinal_num']}th")
-                full_name_j = f"{full_name_j} ({ordinal_suffix})"
-            
-            if i == j:
-                prevalence = len(concept_patients[cid_i]) / len(target_patient_ids) if target_patient_ids else 0
-                row_text.append(f"<b>A:</b> {full_name_i}<br><br>Prevalence: {prevalence:.2%}<br>Patients: {len(concept_patients[cid_i])}")
-            else:
-                intersection = len(concept_patients[cid_i] & concept_patients[cid_j])
-                union = len(concept_patients[cid_i] | concept_patients[cid_j])
-                jaccard_val = jaccard_matrix[i, j]
-                corr_val = corr_matrix[i, j]
-                
-                if i < j:
-                    # Upper triangle - emphasize Correlation
-                    row_text.append(
-                        f"<b>A:</b> {full_name_i}<br>"
-                        f"<b>B:</b> {full_name_j}<br><br>"
-                        f"<b>Correlation (Phi):</b> {corr_val:.2f}<br>"
-                        f"Jaccard Index: {jaccard_val:.2f}<br>"
-                        f"Co-occur: {intersection} patients"
-                    )
-                else:
-                    # Lower triangle - emphasize Jaccard
-                    row_text.append(
-                        f"<b>A:</b> {full_name_i}<br>"
-                        f"<b>B:</b> {full_name_j}<br><br>"
-                        f"<b>Jaccard Index:</b> {jaccard_val:.2f}<br>"
-                        f"Correlation (Phi): {corr_val:.2f}<br>"
-                        f"Co-occur: {intersection} patients<br>"
-                        f"Union: {union} patients"
-                    )
-        hover_text.append(row_text)
-    
-    # Custom mixed colorscale with disjoint bands:
-    # 0.00..0.49 = Correlation (red -> white -> blue, centered at 0.245 == corr 0.0)
-    # 0.50       = Neutral divider/diagonal (white)
-    # 0.51..1.00 = Jaccard (white -> light green -> green -> dark green)
-    custom_colorscale = [
-        [0.0, 'rgb(178, 24, 43)'],    # Dark red
-        [0.1225, 'rgb(239, 138, 98)'],# Light red
-        [0.245, 'rgb(255, 255, 255)'],# Correlation zero
-        [0.3675, 'rgb(103, 169, 207)'],# Light blue
-        [0.49, 'rgb(33, 102, 172)'],  # Dark blue (corr +1)
-        [0.50, 'rgb(255, 255, 255)'], # Neutral divider
-        [0.51, 'rgb(255, 255, 255)'], # Jaccard zero
-        [0.70, 'rgb(217, 240, 211)'], # Light green (Jaccard)
-        [0.85, 'rgb(116, 196, 118)'], # Green (Jaccard)
-        [1.0, 'rgb(35, 139, 69)']     # Dark green (Jaccard high)
-    ]
-    
-    # Build diagonal-only prevalence matrix (off-diagonal as NaN for transparency)
-    diagonal_prevalence = np.full((n_concepts, n_concepts), np.nan)
-    diagonal_hover_text = [["" for _ in range(n_concepts)] for _ in range(n_concepts)]
-    for i, cid in enumerate(concept_ids):
-        prevalence = len(concept_patients[cid]) / len(target_patient_ids) if target_patient_ids else 0
-        diagonal_prevalence[i, i] = prevalence
-        diagonal_hover_text[i][i] = (
-            f"<b>A:</b> {full_names[i]}<br><br>"
-            f"<b>Prevalence:</b> {prevalence:.2%}<br>"
-            f"Patients: {len(concept_patients[cid])}"
-        )
-    
-    # Dedicated diagonal color (prevalence): fixed sand
-    prevalence_colorscale = [
-        [0.0, "rgb(224, 205, 162)"],
-        [1.0, "rgb(224, 205, 162)"]
-    ]
-    
-    fig = go.Figure()
-    fig.add_trace(go.Heatmap(
-        z=combined_matrix,
-        x=x_labels,
-        y=y_labels,
-        colorscale=custom_colorscale,
-        zmin=0,
-        zmax=1,
-        text=hover_text,
-        hoverinfo='text',
-        showscale=False,  # Hide default colorbar since we have mixed scales
-        hoverongaps=False,
-        zsmooth=False
-    ))
-    fig.add_trace(go.Heatmap(
-        z=diagonal_prevalence,
-        x=x_labels,
-        y=y_labels,
-        colorscale=prevalence_colorscale,
-        zmin=0,
-        zmax=1,
-        text=diagonal_hover_text,
-        hoverinfo='skip',
-        hovertemplate=None,
-        hoverongaps=False,
-        showscale=False,
-        zsmooth=False
-    ))
-    
-    # Add value annotations for cells - show raw values (not scaled)
-    def get_text_color(val):
-        return 'black'
-    
-    annotations = []
-    for i in range(n_concepts):
-        for j in range(n_concepts):
-            display_val = combined_matrix[i, j]
-            
-            if i == j:
-                # Diagonal - show prevalence
-                prevalence = len(concept_patients[concept_ids[i]]) / len(target_patient_ids) if target_patient_ids else 0
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{prevalence:.0%}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-            elif i < j:
-                # Upper triangle - show Correlation
-                corr_val = corr_matrix[i, j]
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{corr_val:.2f}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-            else:
-                # Lower triangle - show Jaccard
-                jaccard_val = jaccard_matrix[i, j]
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{jaccard_val:.2f}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-    
-    # Keep matrix cell geometry stable across concept counts.
-    # Matrix area controls cell size; figure width/height then add label margins.
-    matrix_pixels = max(260, n_concepts * 46)
-    max_y_label_len = max((len(label) for label in y_labels), default=0)
-    left_margin = min(520, max(180, int(max_y_label_len * 5.5)))
-    right_margin = 50
-    top_margin = 60
-    bottom_margin = 150
-    fig_width = left_margin + matrix_pixels + right_margin
-    fig_height = top_margin + matrix_pixels + bottom_margin
-    
-    # Title with legend explanation
-    title_text = "Concept Co-occurrence"
-    if selected_group != "overall":
-        cluster_num = selected_group.split("_")[1]
-        title_text += f" - Cluster {cluster_num}"
-    else:
-        title_text += " - Overall"
-    title_text += "<br><sup>Upper △: Correlation (Phi) | Lower △: Jaccard Index | Diagonal: Prevalence</sup>"
-    
-    fig.update_layout(
-        title=dict(text=title_text, x=0.5, font=dict(size=14)),
-        height=fig_height,
-        width=fig_width,
-        xaxis=dict(
-            tickangle=45,
-            tickfont=dict(size=10),
-            side="bottom",
-            constrain="domain"
-        ),
-        yaxis=dict(
-            tickfont=dict(size=10),
-            autorange="reversed",  # Top to bottom
-            scaleanchor="x",
-            scaleratio=1,
-            constrain="domain"
-        ),
-        margin=dict(l=left_margin, r=right_margin, t=top_margin, b=bottom_margin),
-        annotations=annotations
-    )
-    
-    # Build pairwise data for table (only lower triangle to avoid duplicates)
-    pairwise_data = []
-    for i in range(n_concepts):
-        for j in range(i + 1, n_concepts):
-            cid_i = concept_ids[i]
-            cid_j = concept_ids[j]
-            
-            # Get full names with ordinal suffix
-            full_name_i = full_names[i]
-            full_name_j = full_names[j]
-            info_i = concept_info[cid_i]
-            info_j = concept_info[cid_j]
-            if info_i.get('is_ordinal') and info_i.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_i['ordinal_num'], f"{info_i['ordinal_num']}th")
-                full_name_i = f"{full_name_i} ({ordinal_suffix})"
-            if info_j.get('is_ordinal') and info_j.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_j['ordinal_num'], f"{info_j['ordinal_num']}th")
-                full_name_j = f"{full_name_j} ({ordinal_suffix})"
-            
-            intersection = len(concept_patients[cid_i] & concept_patients[cid_j])
-            union = len(concept_patients[cid_i] | concept_patients[cid_j])
-            
-            pairwise_data.append({
-                'Concept 1': full_name_i,
-                'Concept 2': full_name_j,
-                'Correlation': round(corr_matrix[i, j], 3),
-                'Jaccard': round(jaccard_matrix[i, j], 3),
-                'Co-occur': intersection,
-                'Total': union
-            })
-    
-    # Sort by absolute correlation (strongest relationships first)
-    pairwise_data.sort(key=lambda x: abs(x['Correlation']), reverse=True)
-    
-    return fig, pairwise_data
-
-
-def create_trajectory_plot_from_summary(
-    clustering_results: Dict,
-    clustering_summary_matrix: pd.DataFrame,
-    heritage_groups_order: Dict[str, List[Dict]],
-    active_concept_ids: Set[str],
-    min_prevalence_pct: int = 0,
-    ordering_mode: str = "order",
-    selected_cluster: Optional[str] = None,
-) -> go.Figure:
-    """
-    Create trajectory ranking matrix from pre-computed summary data.
-    
-    Args:
-        clustering_results: Dictionary with optimal_cluster_count, cluster_counts, etc.
-        clustering_summary_matrix: Pre-computed DataFrame with time_median, prevalence per concept per cluster
-        heritage_groups_order: Dictionary mapping heritage to list of items in display order
-        active_concept_ids: Set of active concept IDs to include
-        min_prevalence_pct: Minimum prevalence percentage (0-100) to include concept
-        ordering_mode: One of "order", "cluster", "movers", "stable"
-        selected_cluster: Selected cluster label ("C1", "C2", etc.) for cluster ordering mode
-        
-    Returns:
-        Plotly figure with trajectory rank matrix
-    """
-    optimal_k = clustering_results.get('optimal_cluster_count', 2)
-    cluster_counts = clustering_results.get('cluster_counts', {})
-    
-    if clustering_summary_matrix.empty:
-        fig = go.Figure()
-        fig.update_layout(
-            height=200,
-            showlegend=False,
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            annotations=[dict(
-                text="No clustering data available",
-                x=0.5, y=0.5,
-                xref="paper", yref="paper",
-                showarrow=False,
-                font=dict(size=14)
-            )]
-        )
-        return fig
-    
-    # Build concept info from heritage_groups_order
-    concept_info = {}  # concept_id -> {name, heritage, is_ordinal, ordinal_num}
-    main_concepts_with_ordinals = set()
-    
-    # First pass: identify main concepts that have ordinals
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            is_ordinal = concept.get("IS_ORDINAL", False)
-            if is_ordinal:
-                original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                if original_id:
-                    main_concepts_with_ordinals.add(_normalize_concept_id(original_id))
-    
-    # Second pass: build concept_info
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-            if concept_id:
-                norm_id = _normalize_concept_id(concept_id)
-                if norm_id in active_concept_ids:
-                    name = concept.get("CONCEPT_NAME") or concept.get("_display_name", str(concept_id))
-                    is_ordinal = concept.get("IS_ORDINAL", False)
-                    original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                    
-                    # Skip main concepts that have ordinals
-                    if not is_ordinal and norm_id in main_concepts_with_ordinals:
-                        continue
-                    
-                    ordinal_num = None
-                    if is_ordinal:
-                        if original_id:
-                            orig_norm = _normalize_concept_id(original_id)
-                            if norm_id.startswith(orig_norm) and len(norm_id) > len(orig_norm):
-                                try:
-                                    ordinal_num = int(norm_id[len(orig_norm):])
-                                except ValueError:
-                                    pass
-                        # Fallback: try to extract from name
-                        if ordinal_num is None:
-                            for i in range(1, 10):
-                                if f"≥{i}" in name or f">={i}" in name or f"({i})" in name:
-                                    ordinal_num = i
-                                    break
-                    
-                    concept_info[norm_id] = {
-                        'name': name,
-                        'heritage': heritage,
-                        'is_ordinal': is_ordinal,
-                        'ordinal_num': ordinal_num
-                    }
-    
-    if not concept_info:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No active concepts found", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig
-
-    cluster_labels = [f"C{i + 1}" for i in range(optimal_k)]
-    cluster_stats = {label: {} for label in cluster_labels}
-
-    def _normalize_cluster_label(raw_label) -> str:
-        label = str(raw_label).strip()
-        if label in cluster_stats:
-            return label
+        label = str(source.get('cluster','')).strip()
         if label.isdigit():
-            candidate = f"C{label}"
-            if candidate in cluster_stats:
-                return candidate
-        lower = label.lower()
-        if lower.startswith("cluster_"):
-            suffix = lower.split("_", 1)[1]
-            if suffix.isdigit():
-                candidate = f"C{suffix}"
-                if candidate in cluster_stats:
-                    return candidate
-        return label
-
-    def _cluster_size(label: str) -> int:
-        value = cluster_counts.get(label, 1)
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            return 1
-
-    concept_col = "CONCEPT_ID" if "CONCEPT_ID" in clustering_summary_matrix.columns else "concept_id"
-    cluster_col = "cluster" if "cluster" in clustering_summary_matrix.columns else None
-    median_col = "time_median" if "time_median" in clustering_summary_matrix.columns else "median_days"
-    prevalence_col = "prevalence"
-
-    if cluster_col is None or concept_col not in clustering_summary_matrix.columns:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(
-            text="Clustering summary missing required columns",
-            x=0.5, y=0.5, xref="paper", yref="paper", showarrow=False
-        )
-        return fig
-
-    for _, row in clustering_summary_matrix.iterrows():
-        cluster_label = _normalize_cluster_label(row.get(cluster_col, ""))
-        if cluster_label not in cluster_stats:
+            label = 'C' + label
+        elif label.lower().startswith('cluster_'):
+            label = 'C' + label.split('_',1)[1]
+        if label not in stats:
             continue
-
-        concept_id = _normalize_concept_id(row.get(concept_col, ""))
-        if concept_id not in concept_info:
-            continue
-
-        median_time = row.get(median_col)
-        prevalence_raw = row.get(prevalence_col, 0)
-        if median_time is None or pd.isna(median_time):
-            continue
-
-        if pd.isna(prevalence_raw):
-            prevalence_pct = 0.0
-        else:
-            prevalence_pct = float(prevalence_raw) * 100 if float(prevalence_raw) <= 1 else float(prevalence_raw)
-
-        cluster_stats[cluster_label][concept_id] = {
-            "median": float(median_time),
-            "prevalence": prevalence_pct
-        }
-
-    # Calculate overall stats by weighting cluster stats by cluster size.
-    overall_stats = {}
-    for cid in concept_info.keys():
-        medians = []
-        total_weight = 0
-        weighted_prev = 0
-        
-        for cluster_label in cluster_labels:
-            if cid in cluster_stats[cluster_label]:
-                stats = cluster_stats[cluster_label][cid]
-                count = _cluster_size(cluster_label)
-                medians.append((stats['median'], count))
-                weighted_prev += stats['prevalence'] * count
-                total_weight += count
-        
-        if medians and total_weight > 0:
-            weighted_median = sum(m * w for m, w in medians) / sum(w for _, w in medians)
-            avg_prevalence = weighted_prev / total_weight
-            overall_stats[cid] = {
-                'median': weighted_median,
-                'prevalence': avg_prevalence
-            }
-
-    overall_order = _sort_trajectory_items(
-        overall_stats,
-        concept_info,
-        min_prevalence_pct=min_prevalence_pct
-    )
-    cluster_orders = {
-        label: _sort_trajectory_items(
-            cluster_stats[label],
-            concept_info,
-            min_prevalence_pct=min_prevalence_pct
-        )
-        for label in cluster_labels
-    }
-
-    return _create_trajectory_rank_matrix(
-        concept_info=concept_info,
-        overall_order=overall_order,
-        cluster_orders=cluster_orders,
-        cluster_labels=cluster_labels,
-        cluster_counts={label: _cluster_size(label) for label in cluster_labels},
-        min_prevalence_pct=min_prevalence_pct,
-        ordering_mode=ordering_mode,
-        preferred_cluster=selected_cluster,
-    )
+        median = _overlap_number(source.get('time_median',source.get('median_days')))
+        prevalence = _overlap_number(source.get('prevalence'))
+        if prevalence is not None:
+            prevalence = prevalence*100 if prevalence<=1 else prevalence
+            if not 0<=prevalence<=100:
+                prevalence = None
+        buckets.setdefault((label,_key(row)),[]).append((median,prevalence))
+    for (label,identity), values in buckets.items():
+        median,prevalence = values[0]
+        if median is not None and prevalence is not None and all(value==values[0] for value in values):
+            stats[label][identity] = dict(median=median,prevalence=prevalence)
+    return stats, True
 
 
-def create_overlap_plot_from_summary(
-    clustering_results: Dict,
-    pairwise_overlap_df: pd.DataFrame,
-    heritage_groups_order: Dict[str, List[Dict]],
-    active_concept_ids: Set[str],
-    selected_group: str = "overall"
-) -> Tuple[go.Figure, List[Dict]]:
+def _trajectory_weighted_overall(concepts, cluster_stats, cluster_counts):
+    """Retain the existing weighted-cluster definition of the Overall column."""
+    result = {}
+    for identity in concepts:
+        values = [(stats[identity],cluster_counts[label]) for label,stats in cluster_stats.items()
+                  if identity in stats and cluster_counts[label]>0]
+        weight = sum(count for _,count in values)
+        if weight:
+            result[identity] = dict(median=sum(row['median']*count for row,count in values)/weight,
+                prevalence=sum(row['prevalence']*count for row,count in values)/weight)
+    return result
+
+
+def _trajectory_plot(concepts, overall, clusters, labels, counts, minimum, ordering, selected):
+    return _create_trajectory_rank_matrix(concept_info=concepts,
+        overall_order=_sort_trajectory_items(overall,concepts,min_prevalence_pct=minimum),
+        cluster_orders={label:_sort_trajectory_items(clusters[label],concepts,min_prevalence_pct=minimum) for label in labels},
+        cluster_labels=labels,cluster_counts=counts,min_prevalence_pct=minimum,
+        ordering_mode=ordering,preferred_cluster=selected)
+
+
+def create_trajectory_plot(clustering_results, data_patients, heritage_groups_order, active_concept_ids,
+                           min_prevalence_pct=0, ordering_mode='order', selected_cluster=None, occurrence_mode=None):
+    """Render exact clinical/occurrence rows using saved cluster metrics first.
+
+    Without a cluster summary, retain the patient fallback's median-first timing
+    definition; source records are scoped and duplicate timestamps are distinct
+    only once per person. Overall keeps its existing weighted-cluster method
+    whenever saved cluster statistics are available.
     """
-    Create a concept overlap visualization from pre-computed summary data.
-    Shows Jaccard index, Phi correlation, and prevalence in a heatmap.
-    
-    Args:
-        clustering_results: Dictionary with optimal_cluster_count, cluster_counts, etc.
-        pairwise_overlap_df: Pre-computed DataFrame with jaccard, phi_correlation per concept pair
-        heritage_groups_order: Dictionary mapping heritage to list of items in display order
-        active_concept_ids: Set of active concept IDs to include
-        selected_group: Which group to show ("overall" or "C1", "C2", etc.)
-        
-    Returns:
-        Tuple of (Plotly figure, pairwise data list for table)
-    """
-    if pairwise_overlap_df is None or pairwise_overlap_df.empty:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No overlap data available", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Filter pairwise_overlap_df to selected group FIRST to get available concepts
-    group_filter = selected_group if selected_group != "overall" else "overall"
-    group_data = pairwise_overlap_df[pairwise_overlap_df["group"] == group_filter].copy()
-    
-    if group_data.empty:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text=f"No overlap data for {selected_group}", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Get list of concept IDs available in the pairwise data
-    all_concept_ids_in_data = set()
-    for col in ["concept_id_1", "concept_id_2"]:
-        if col in group_data.columns:
-            all_concept_ids_in_data.update(group_data[col].apply(lambda x: _normalize_concept_id(x)).unique())
-    
-    # Build concept info from heritage_groups_order - include both main AND ordinal concepts
-    # But exclude main concepts if their ordinals are being displayed
-    concept_info = {}
-    
-    # First pass: identify which main concepts have active ordinals in the data
-    main_concepts_with_active_ordinals = set()
-    
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-            if concept_id:
-                norm_id = _normalize_concept_id(concept_id)
-                is_ordinal = concept.get("IS_ORDINAL", False)
-                
-                # Check if this ordinal concept is active and in data
-                if is_ordinal and norm_id in active_concept_ids and norm_id in all_concept_ids_in_data:
-                    original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                    if original_id:
-                        main_concepts_with_active_ordinals.add(_normalize_concept_id(original_id))
-    
-    # Second pass: build concept_info, excluding main concepts that have active ordinals
-    for heritage, concepts in heritage_groups_order.items():
-        for concept in concepts:
-            concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-            if concept_id:
-                norm_id = _normalize_concept_id(concept_id)
-                
-                # Check if this concept is active
-                if norm_id not in active_concept_ids:
-                    continue
-                
-                # Check if this concept is in the pairwise data
-                if norm_id not in all_concept_ids_in_data:
-                    continue
-                
-                is_ordinal = concept.get("IS_ORDINAL", False)
-                
-                # Skip main concepts that have active ordinals (like patient view)
-                if not is_ordinal and norm_id in main_concepts_with_active_ordinals:
-                    continue
-                
-                name = concept.get("CONCEPT_NAME") or concept.get("_display_name", str(concept_id))
-                
-                # For ordinal concepts, extract the ordinal number for display
-                ordinal_num = None
-                if is_ordinal:
-                    original_id = concept.get("ORIGINAL_CONCEPT_ID")
-                    if original_id:
-                        orig_norm = _normalize_concept_id(original_id)
-                        if norm_id.startswith(orig_norm) and len(norm_id) > len(orig_norm):
-                            try:
-                                ordinal_num = int(norm_id[len(orig_norm):])
-                            except ValueError:
-                                pass
-                
-                # Create display name
-                if is_ordinal and ordinal_num:
-                    ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(ordinal_num, f"{ordinal_num}th")
-                    display_name = f"{name[:25]}... ({ordinal_suffix})" if len(name) > 25 else f"{name} ({ordinal_suffix})"
-                else:
-                    display_name = f"{name[:30]}..." if len(name) > 30 else name
-                
-                concept_info[norm_id] = {
-                    'name': name,
-                    'display_name': display_name,
-                    'heritage': heritage,
-                    'is_ordinal': is_ordinal,
-                    'ordinal_num': ordinal_num
-                }
-    
-    if not concept_info:
-        fig = go.Figure()
-        fig.update_layout(height=200, showlegend=False)
-        fig.add_annotation(text="No active concepts found in overlap data", x=0.5, y=0.5,
-                          xref="paper", yref="paper", showarrow=False)
-        return fig, []
-    
-    # Now concept_info contains ordinals + main concepts without ordinals
-    active_in_data = list(concept_info.keys())
-    
-    concept_ids = active_in_data
-    n_concepts = len(concept_ids)
-    
-    # Build matrices
-    jaccard_matrix = np.zeros((n_concepts, n_concepts))
-    corr_matrix = np.zeros((n_concepts, n_concepts))
-    prevalence_diag = {}
-    co_occurrence = {}
-    union_counts = {}
-    
-    # Index mapping
-    concept_to_idx = {cid: i for i, cid in enumerate(concept_ids)}
-    
-    for _, row in group_data.iterrows():
-        cid1 = _normalize_concept_id(row.get("concept_id_1", ""))
-        cid2 = _normalize_concept_id(row.get("concept_id_2", ""))
-        
-        if cid1 not in concept_to_idx or cid2 not in concept_to_idx:
-            continue
-        
-        i = concept_to_idx[cid1]
-        j = concept_to_idx[cid2]
-        
-        if i == j:
-            # Diagonal - prevalence
-            prevalence_diag[cid1] = row.get("prevalence", 0)
-            jaccard_matrix[i, j] = 1.0
-            corr_matrix[i, j] = 1.0
-        else:
-            jaccard = row.get("jaccard", 0)
-            phi = row.get("phi_correlation", 0)
-            jaccard_matrix[i, j] = jaccard
-            jaccard_matrix[j, i] = jaccard
-            corr_matrix[i, j] = phi
-            corr_matrix[j, i] = phi
-            co_occurrence[(cid1, cid2)] = row.get("co_occurrence", 0)
-            union_counts[(cid1, cid2)] = row.get("union", 0)
-    
-    # Create combined matrix with disjoint value bands:
-    # - Correlation (upper): -1..1 mapped to 0.00..0.49
-    # - Jaccard (lower): 0..1 mapped to 0.51..1.00
-    # - Diagonal: neutral midpoint (0.50)
-    combined_matrix = np.zeros((n_concepts, n_concepts))
-    for i in range(n_concepts):
-        for j in range(n_concepts):
-            if i == j:
-                combined_matrix[i, j] = 0.5
-            elif i < j:
-                # Upper triangle: Correlation mapped to 0.00..0.49
-                combined_matrix[i, j] = ((corr_matrix[i, j] + 1) / 2) * 0.49
-            else:
-                # Lower triangle: Jaccard mapped to 0.51..1.00
-                combined_matrix[i, j] = 0.51 + (jaccard_matrix[i, j] * 0.49)
-    
-    # Axis labels:
-    # - X-axis keeps existing shortened labels
-    # - Y-axis shows up to 60 characters
-    x_label_base = [concept_info[cid]['display_name'] for cid in concept_ids]
-    x_labels = _deduplicate_axis_labels(x_label_base, concept_ids, concept_info)
-
-    def build_y_label(cid):
-        info = concept_info[cid]
-        base_name = info['name']
-        if info.get('is_ordinal') and info.get('ordinal_num'):
-            ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info['ordinal_num'], f"{info['ordinal_num']}th")
-            full_label = f"{base_name} ({ordinal_suffix})"
-        else:
-            full_label = base_name
-        return f"{full_label[:60]}..." if len(full_label) > 60 else full_label
-
-    y_label_base = [build_y_label(cid) for cid in concept_ids]
-    y_labels = _deduplicate_axis_labels(y_label_base, concept_ids, concept_info)
-    full_names = [concept_info[cid]['name'] for cid in concept_ids]
-    
-    # Create hover text
-    hover_text = []
-    for i, cid_i in enumerate(concept_ids):
-        row_text = []
-        for j, cid_j in enumerate(concept_ids):
-            full_name_i = full_names[i]
-            full_name_j = full_names[j]
-            info_i = concept_info[cid_i]
-            info_j = concept_info[cid_j]
-            
-            if info_i.get('is_ordinal') and info_i.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_i['ordinal_num'], f"{info_i['ordinal_num']}th")
-                full_name_i = f"{full_name_i} ({ordinal_suffix})"
-            if info_j.get('is_ordinal') and info_j.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_j['ordinal_num'], f"{info_j['ordinal_num']}th")
-                full_name_j = f"{full_name_j} ({ordinal_suffix})"
-            
-            if i == j:
-                prevalence = prevalence_diag.get(cid_i, 0)
-                row_text.append(f"<b>A:</b> {full_name_i}<br><br>Prevalence: {prevalence:.2%}")
-            else:
-                jaccard_val = jaccard_matrix[i, j]
-                corr_val = corr_matrix[i, j]
-                cooccur_raw = co_occurrence.get((cid_i, cid_j), co_occurrence.get((cid_j, cid_i), 0))
-                union_raw = union_counts.get((cid_i, cid_j), union_counts.get((cid_j, cid_i), 0))
-                cooccur = int(round(cooccur_raw)) if pd.notna(cooccur_raw) else 0
-                union = int(round(union_raw)) if pd.notna(union_raw) else 0
-                
-                if i < j:
-                    row_text.append(
-                        f"<b>A:</b> {full_name_i}<br>"
-                        f"<b>B:</b> {full_name_j}<br><br>"
-                        f"<b>Correlation (Phi):</b> {corr_val:.2f}<br>"
-                        f"Jaccard Index: {jaccard_val:.2f}<br>"
-                        f"Co-occur: {cooccur} patients"
-                    )
-                else:
-                    row_text.append(
-                        f"<b>A:</b> {full_name_i}<br>"
-                        f"<b>B:</b> {full_name_j}<br><br>"
-                        f"<b>Jaccard Index:</b> {jaccard_val:.2f}<br>"
-                        f"Correlation (Phi): {corr_val:.2f}<br>"
-                        f"Co-occur: {cooccur} patients<br>"
-                        f"Union: {union} patients"
-                    )
-        hover_text.append(row_text)
-    
-    # Custom mixed colorscale with disjoint bands:
-    # 0.00..0.49 = Correlation (red -> white -> blue, centered at 0.245 == corr 0.0)
-    # 0.50       = Neutral divider/diagonal (white)
-    # 0.51..1.00 = Jaccard (white -> light green -> green -> dark green)
-    custom_colorscale = [
-        [0.0, 'rgb(178, 24, 43)'],
-        [0.1225, 'rgb(239, 138, 98)'],
-        [0.245, 'rgb(255, 255, 255)'],
-        [0.3675, 'rgb(103, 169, 207)'],
-        [0.49, 'rgb(33, 102, 172)'],
-        [0.50, 'rgb(255, 255, 255)'],
-        [0.51, 'rgb(255, 255, 255)'],
-        [0.70, 'rgb(217, 240, 211)'],
-        [0.85, 'rgb(116, 196, 118)'],
-        [1.0, 'rgb(35, 139, 69)']
-    ]
-    
-    # Build diagonal-only prevalence matrix (off-diagonal as NaN for transparency)
-    diagonal_prevalence = np.full((n_concepts, n_concepts), np.nan)
-    diagonal_hover_text = [["" for _ in range(n_concepts)] for _ in range(n_concepts)]
-    for i, cid in enumerate(concept_ids):
-        prevalence = prevalence_diag.get(cid, 0)
-        diagonal_prevalence[i, i] = prevalence
-        diagonal_hover_text[i][i] = (
-            f"<b>A:</b> {full_names[i]}<br><br>"
-            f"<b>Prevalence:</b> {prevalence:.2%}"
-        )
-    
-    # Dedicated diagonal color (prevalence): fixed sand
-    prevalence_colorscale = [
-        [0.0, "rgb(224, 205, 162)"],
-        [1.0, "rgb(224, 205, 162)"]
-    ]
-    
-    fig = go.Figure()
-    fig.add_trace(go.Heatmap(
-        z=combined_matrix,
-        x=x_labels,
-        y=y_labels,
-        colorscale=custom_colorscale,
-        zmin=0,
-        zmax=1,
-        text=hover_text,
-        hoverinfo='text',
-        hoverongaps=False,
-        showscale=False,
-        zsmooth=False
-    ))
-    fig.add_trace(go.Heatmap(
-        z=diagonal_prevalence,
-        x=x_labels,
-        y=y_labels,
-        colorscale=prevalence_colorscale,
-        zmin=0,
-        zmax=1,
-        text=diagonal_hover_text,
-        hoverinfo='skip',
-        hovertemplate=None,
-        hoverongaps=False,
-        showscale=False,
-        zsmooth=False
-    ))
-    
-    # Add value annotations
-    def get_text_color(val):
-        return 'black'
-    
-    annotations = []
-    for i in range(n_concepts):
-        for j in range(n_concepts):
-            display_val = combined_matrix[i, j]
-            
-            if i == j:
-                prevalence = prevalence_diag.get(concept_ids[i], 0)
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{prevalence:.0%}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-            elif i < j:
-                corr_val = corr_matrix[i, j]
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{corr_val:.2f}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-            else:
-                jaccard_val = jaccard_matrix[i, j]
-                text_color = get_text_color(display_val)
-                annotations.append(dict(
-                    x=x_labels[j],
-                    y=y_labels[i],
-                    text=f"{jaccard_val:.2f}",
-                    showarrow=False,
-                    font=dict(size=9, color=text_color)
-                ))
-    
-    matrix_pixels = max(260, n_concepts * 46)
-    max_y_label_len = max((len(label) for label in y_labels), default=0)
-    left_margin = min(520, max(180, int(max_y_label_len * 5.5)))
-    right_margin = 50
-    top_margin = 60
-    bottom_margin = 150
-    fig_width = left_margin + matrix_pixels + right_margin
-    fig_height = top_margin + matrix_pixels + bottom_margin
-    
-    title_text = "Concept Co-occurrence"
-    if selected_group != "overall":
-        title_text += f" - Cluster {selected_group[1:]}"
+    from data.occurrences import patient_rows_for_concept, event_times
+    assignments = clustering_results.get('patient_assignments',[])
+    assignments = assignments.copy() if isinstance(assignments,pd.DataFrame) else pd.DataFrame(assignments)
+    if assignments.empty:
+        figure = go.Figure()
+        figure.update_layout(height=200,annotations=[dict(text='No clustering data available',x=.5,y=.5,
+            xref='paper',yref='paper',showarrow=False)])
+        return figure
+    concepts = _trajectory_concepts(heritage_groups_order,active_concept_ids)
+    labels = [f'C{index+1}' for index in range(clustering_results.get('optimal_cluster_count',2))]
+    person = 'patient_id' if 'patient_id' in assignments else 'PERSON_ID'
+    members = {label:set(assignments.loc[assignments.cluster.astype(str).eq(label),person].astype(str)) for label in labels}
+    counts = {label:len(people) for label,people in members.items()}
+    matrix = clustering_results.get('summary_matrix',[])
+    matrix = matrix if isinstance(matrix,pd.DataFrame) else pd.DataFrame(matrix)
+    clusters, recorded = _trajectory_cluster_stats(matrix,concepts,labels,occurrence_mode)
+    population = set(assignments[person].astype(str))
+    if recorded:
+        overall = _trajectory_weighted_overall(concepts,clusters,counts)
     else:
-        title_text += " - Overall"
-    title_text += "<br><sup>Upper △: Correlation (Phi) | Lower △: Jaccard Index | Diagonal: Prevalence</sup>"
-    
-    fig.update_layout(
-        title=dict(text=title_text, x=0.5, font=dict(size=14)),
-        height=fig_height,
-        width=fig_width,
-        xaxis=dict(
-            tickangle=45,
-            tickfont=dict(size=10),
-            side="bottom",
-            constrain="domain"
-        ),
-        yaxis=dict(
-            tickfont=dict(size=10),
-            autorange="reversed",
-            scaleanchor="x",
-            scaleratio=1,
-            constrain="domain"
-        ),
-        margin=dict(l=left_margin, r=right_margin, t=top_margin, b=bottom_margin),
-        annotations=annotations
-    )
-    
-    # Build pairwise data for table
-    pairwise_data = []
-    for i in range(n_concepts):
-        for j in range(i + 1, n_concepts):
-            cid_i = concept_ids[i]
-            cid_j = concept_ids[j]
-            
-            full_name_i = full_names[i]
-            full_name_j = full_names[j]
-            info_i = concept_info[cid_i]
-            info_j = concept_info[cid_j]
-            
-            if info_i.get('is_ordinal') and info_i.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_i['ordinal_num'], f"{info_i['ordinal_num']}th")
-                full_name_i = f"{full_name_i} ({ordinal_suffix})"
-            if info_j.get('is_ordinal') and info_j.get('ordinal_num'):
-                ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(info_j['ordinal_num'], f"{info_j['ordinal_num']}th")
-                full_name_j = f"{full_name_j} ({ordinal_suffix})"
-            
-            cooccur_raw = co_occurrence.get((cid_i, cid_j), co_occurrence.get((cid_j, cid_i), 0))
-            union_raw = union_counts.get((cid_i, cid_j), union_counts.get((cid_j, cid_i), 0))
-            cooccur = int(round(cooccur_raw)) if pd.notna(cooccur_raw) else 0
-            union = int(round(union_raw)) if pd.notna(union_raw) else 0
-            
-            pairwise_data.append({
-                'Concept 1': full_name_i,
-                'Concept 2': full_name_j,
-                'Correlation': round(corr_matrix[i, j], 3),
-                'Jaccard': round(jaccard_matrix[i, j], 3),
-                'Co-occur': cooccur,
-                'Total': union
-            })
-    
-    pairwise_data.sort(key=lambda x: abs(x['Correlation']), reverse=True)
-    
-    return fig, pairwise_data
+        target = data_patients.loc[data_patients.COHORT_DEFINITION_ID.astype(str).isin(['target','2'])].copy()
+        target['PERSON_ID'] = target.PERSON_ID.astype(str)
+        if 'PREVALENCE' in target:
+            target = target.loc[pd.to_numeric(target.PREVALENCE,errors='coerce').gt(0)]
+        per_concept = {}
+        for identity, info in concepts.items():
+            selected = patient_rows_for_concept(target,info['row'])
+            times = {}
+            for row in selected.to_dict('records'):
+                times.setdefault(row['PERSON_ID'],set()).update(event_times(row['TIME_TO_EVENT']))
+            per_concept[identity] = {person:min(values) for person,values in times.items() if values}
+        def patient_stats(people):
+            result = {}
+            for identity,times in per_concept.items():
+                observed = [time for person,time in times.items() if person in people]
+                if observed:
+                    result[identity] = dict(median=float(np.median(observed)),prevalence=len(observed)/len(people)*100)
+            return result
+        clusters = {label:patient_stats(people) for label,people in members.items()}
+        overall = patient_stats(population)
+    return _trajectory_plot(concepts,overall,clusters,labels,counts,min_prevalence_pct,ordering_mode,selected_cluster)
+
+
+def _overlap_rows(heritage_groups_order, active_concept_ids):
+    """Keep every displayed clinical/occurrence key independent of its label."""
+    from callbacks.composite_cluster_columns import _canonical_row
+    import json
+    rows = []
+    seen = set()
+    active = {_normalize_concept_id(value) for value in active_concept_ids}
+    for heritage, concepts in heritage_groups_order.items():
+        for source in concepts:
+            row = _canonical_row(source, heritage)
+            if row['CONCEPT_ID'] not in active and row['_raw_id'] not in active:
+                continue
+            if row['ABSTRACTION_LEVEL'] is None:
+                row['ABSTRACTION_LEVEL'] = '-1'
+            key = (row['CONCEPT_ID'], row['ABSTRACTION_LEVEL'], row['HERITAGE'], row['OCCURRENCE'])
+            identity = json.dumps(key, separators=(',', ':'))
+            if identity in seen:
+                continue
+            seen.add(identity)
+            name = source.get('CONCEPT_NAME') or source.get('concept_name') or row['CONCEPT_ID']
+            flag = source.get('IS_ORDINAL', source.get('is_ordinal', False))
+            derived = flag.strip().lower() in {'true','1','yes'} if isinstance(flag,str) else bool(flag) if pd.notna(flag) else False
+            if derived and row['OCCURRENCE'] is not None:
+                number = row['OCCURRENCE']
+                suffix = {1:'st',2:'nd',3:'rd'}.get(number,'th')
+                name = f'{name} ({number}{suffix})'
+            row.update(identity=identity, name=name, heritage=row['HERITAGE'], key=key)
+            rows.append(row)
+    return rows
+
+
+def _overlap_number(value):
+    try:
+        value = float(value)
+        return value if np.isfinite(value) else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _overlap_count(value):
+    value = _overlap_number(value)
+    return int(value) if value is not None and value >= 0 and value.is_integer() else None
+
+
+def _overlap_legacy_count(value, minimum):
+    """A legacy count at the rounding floor cannot establish actual support."""
+    count = _overlap_count(value)
+    if count == 0:
+        return 0
+    if count is None or minimum is None or minimum > 1 and count <= minimum:
+        return None
+    return count
+
+
+def highlight_overlap_concept(figure, identity=None):
+    """Outline a stable concept's row AND column without hover-catching traces."""
+    figure = go.Figure(figure)
+    metadata = dict(figure.layout.meta or {})
+    identities = metadata.get('overlap_concept_ids', [])
+    shapes = []
+    if identity in identities:
+        common = dict(type='rect', xref='x', yref='y', fillcolor='rgba(0,0,0,0)',
+                      line=dict(color='#20252A', width=2), layer='above', editable=False)
+        shapes = [dict(common, name='overlap-selected-row', x0=identities[0], x1=identities[-1],
+                       y0=identity, y1=identity, x0shift=-.5, x1shift=.5, y0shift=-.5, y1shift=.5),
+                  dict(common, name='overlap-selected-column', x0=identity, x1=identity,
+                       y0=identities[0], y1=identities[-1], x0shift=-.5, x1shift=.5, y0shift=-.5, y1shift=.5)]
+    else:
+        identity = None
+    metadata['overlap_selected_concept'] = identity
+    figure.update_layout(shapes=shapes, meta=metadata)
+    return figure
+
+
+def overlap_click_selection(click_data, figure, study=None):
+    """Read the clicked ROW identity from data, never from a label or index."""
+    metadata = (figure or {}).get('layout', {}).get('meta', {})
+    identities = metadata.get('overlap_concept_ids', [])
+    points = (click_data or {}).get('points', [])
+    value = points[0].get('customdata') if points else None
+    # Dash omits array-valued heatmap point fields in clickData. The actual
+    # categorical y coordinate therefore IS the stable row identity, with only
+    # the readable label supplied through ticktext. No row-index fallback.
+    identity = value[0] if isinstance(value, (tuple,list)) and len(value) >= 2 else points[0].get('y') if points else None
+    return {'study':study, 'concept':identity} if identity in identities else None
+
+
+def _overlap_figure(rows, diagonals, pairs, selected_group, selected_concept=None, coverage=None):
+    """Draw phi above and the overlap coefficient below the diagonal."""
+    n = len(rows)
+    if not n:
+        figure = go.Figure()
+        figure.add_annotation(text='No overlap data available', x=.5, y=.5, xref='paper', yref='paper', showarrow=False)
+        figure.update_layout(height=200, meta={'overlap_concept_ids':[]})
+        return highlight_overlap_concept(figure), []
+    ids = [row['identity'] for row in rows]
+    # Disambiguation labels use readable clinical scope, never private JSON IDs.
+    tags = [row['CONCEPT_ID'] if sum(other['CONCEPT_ID']==row['CONCEPT_ID'] for other in rows)==1 else
+            f"{row['CONCEPT_ID']}; {row['HERITAGE']}; L{row['ABSTRACTION_LEVEL']}; N{row['OCCURRENCE'] or 'all'}" for row in rows]
+    info = {tag:row for tag,row in zip(tags,rows)}
+    x_labels = _deduplicate_axis_labels([row['name'][:30] for row in rows], tags, info)
+    y_labels = _deduplicate_axis_labels([row['name'][:60] for row in rows], tags, info)
+    matrix = np.full((n,n), np.nan)
+    diagonal = np.full((n,n), np.nan)
+    hover, custom = [], []
+    annotations, table = [], []
+    missing_concepts, missing_pairs = set(), 0
+    def number(value, digits=2):
+        return 'NA' if value is None else f'{value:.{digits}f}'
+    def count(value):
+        return 'NA' if value is None else str(int(value))
+    for i, first in enumerate(rows):
+        hover_row, custom_row = [], []
+        for j, second in enumerate(rows):
+            custom_row.append([first['identity'], second['identity']])
+            if i == j:
+                values = diagonals.get(first['identity'], {})
+                available = first['identity'] in diagonals
+                if not available:
+                    missing_concepts.add(first['identity'])
+                prevalence = _overlap_number(values.get('prevalence'))
+                permitted = _overlap_count(values.get('patient_count'))
+                diagonal[i,i] = prevalence if prevalence is not None else np.nan
+                matrix[i,i] = .5
+                printed = 'NA' if prevalence is None else f'{prevalence:.0%}'
+                text = f"<b>{first['name']}</b><br>Prevalence: {'NA' if prevalence is None else f'{prevalence:.2%}'}"
+                if permitted is not None:
+                    text += f'<br>Patients: {permitted}'
+                elif available:
+                    text += '<br>Patient count withheld or unavailable in saved summary'
+                if not available:
+                    text += '<br>Not computed in saved summary'
+            else:
+                key = tuple(sorted((first['identity'],second['identity'])))
+                values = pairs.get(key, {})
+                available = key in pairs
+                phi = _overlap_number(values.get('phi_correlation'))
+                coefficient = _overlap_number(values.get('overlap_coefficient'))
+                numerator = _overlap_count(values.get('co_occurrence'))
+                denominator = _overlap_count(values.get('smaller_concept_count'))
+                status = ('Not computed in saved summary' if not available else
+                          'Undefined: smaller concept has no patients' if denominator == 0 else
+                          'Withheld or unavailable in saved summary' if coefficient is None else 'Available')
+                printed = number(phi if i < j else coefficient)
+                matrix[i,j] = ((phi+1)/2)*.49 if i < j and phi is not None else .51+coefficient*.49 if i > j and coefficient is not None else np.nan
+                text = (f"<b>A:</b> {first['name']}<br><b>B:</b> {second['name']}<br><br>"
+                        f"Correlation (Phi): {number(phi)}<br>Overlap coefficient: {number(coefficient)}<br>"
+                        f"Co-occur (n): {count(numerator)}<br>Smaller concept (n): {count(denominator)}")
+                if status != 'Available':
+                    text += f'<br>{status}'
+                if i < j:
+                    missing_pairs += int(not available)
+                    table.append({'Concept 1':first['name'], 'Concept 2':second['name'],
+                        'Correlation':phi, 'Overlap coefficient':coefficient,
+                        'Co-occur':numerator, 'Smaller concept':denominator,
+                        'Jaccard':_overlap_number(values.get('jaccard')), 'Total':_overlap_count(values.get('union')),
+                        'Availability':status})
+            hover_row.append(text)
+            annotations.append(dict(x=second['identity'], y=first['identity'], text=printed, showarrow=False, font=dict(size=9,color='black')))
+        hover.append(hover_row)
+        custom.append(custom_row)
+    colors = [[0.,'rgb(178,24,43)'],[.1225,'rgb(239,138,98)'],[.245,'white'],[.3675,'rgb(103,169,207)'],
+              [.49,'rgb(33,102,172)'],[.5,'white'],[.51,'white'],[.7,'rgb(217,240,211)'],[.85,'rgb(116,196,118)'],[1.,'rgb(35,139,69)']]
+    figure = go.Figure(go.Heatmap(z=matrix, x=ids, y=ids, colorscale=colors,
+        zmin=0,zmax=1,text=hover,customdata=custom,hoverinfo='text',showscale=False,hoverongaps=True,zsmooth=False))
+    # The diagonal has its own sand fill and the same permitted-count hover.
+    figure.add_trace(go.Heatmap(z=diagonal,x=ids,y=ids,
+        colorscale=[[0.,'rgb(224,205,162)'],[1.,'rgb(224,205,162)']],zmin=0,zmax=1,
+        text=hover, customdata=custom, hoverinfo='text',showscale=False,hoverongaps=False,zsmooth=False))
+    pixels=max(260,n*46)
+    left=min(520,max(180,int(max(map(len,y_labels))*5.5)))
+    title='Concept Co-occurrence - '+('Overall' if selected_group=='overall' else 'Cluster '+str(selected_group).replace('cluster_','').lstrip('C'))
+    figure.update_layout(title=dict(text=title+'<br><sup>Upper △: Correlation (Phi) | Lower △: Overlap coefficient | Diagonal: Prevalence</sup>',x=.5,font=dict(size=14)),
+        width=left+pixels+50,height=60+pixels+150,margin=dict(l=left,r=50,t=60,b=150),annotations=annotations,
+        xaxis=dict(type='category',categoryorder='array',categoryarray=ids,tickmode='array',tickvals=ids,ticktext=x_labels,tickangle=45,range=[-.5,n-.5],constrain='domain'),
+        yaxis=dict(type='category',categoryorder='array',categoryarray=ids,tickmode='array',tickvals=ids,ticktext=y_labels,range=[n-.5,-.5],scaleanchor='x',scaleratio=1,constrain='domain'),
+        meta={'overlap_concept_ids':ids,'overlap_metric':'overlap_coefficient',
+              'overlap_not_computed_concepts':len(missing_concepts), 'overlap_not_computed_pairs':missing_pairs,
+              'overlap_coverage':coverage or {}})
+    table.sort(key=lambda row:(row['Correlation'] is None,-abs(row['Correlation']) if row['Correlation'] is not None else 0))
+    return highlight_overlap_concept(figure,selected_concept),table
+
+
+def create_overlap_plot(clustering_results, data_patients, heritage_groups_order, active_concept_ids,
+                        selected_group='overall', metric='overlap', selected_concept=None):
+    """Compute distinct-patient overlap in this comparison and occurrence view.
+
+    ``metric`` is retained for old callers; triangles always show phi/overlap.
+    The legacy population rule is retained: Overall uses target patients present
+    in retained records; a cluster uses its assignment members, including members
+    without a displayed concept. Original cohort membership is not substituted.
+    """
+    from data.occurrences import patient_rows_for_concept
+    if data_patients is None or data_patients.empty:
+        return _overlap_figure([], {}, {}, selected_group)
+    rows = _overlap_rows(heritage_groups_order, active_concept_ids)
+    target = data_patients.loc[data_patients.COHORT_DEFINITION_ID.astype(str).isin(['target','2'])].copy()
+    target['COHORT_DEFINITION_ID']='target'
+    assignments=clustering_results.get('patient_assignments',[]) if clustering_results else []
+    assignments=pd.DataFrame(assignments) if isinstance(assignments,list) else assignments
+    population=set(target.PERSON_ID.astype(str))
+    if selected_group!='overall':
+        label=str(selected_group).replace('cluster_','C')
+        person='patient_id' if assignments is not None and 'patient_id' in assignments else 'PERSON_ID'
+        population=(set(assignments.loc[assignments.cluster.astype(str).eq(label),person].astype(str))
+                    if assignments is not None and not assignments.empty else set())
+    target['PERSON_ID']=target.PERSON_ID.astype(str)
+    people={row['identity']:set(patient_rows_for_concept(target,row).PERSON_ID.astype(str)) & population for row in rows}
+    diagonal={key:{'patient_count':len(ids),'prevalence':len(ids)/len(population) if population else None} for key,ids in people.items()}
+    pairs={}
+    for i,first in enumerate(rows):
+        for second in rows[i+1:]:
+            a,b=people[first['identity']],people[second['identity']]
+            shared,union=len(a&b),len(a|b)
+            smaller=min(len(a),len(b))
+            n10,n01=len(a-b),len(b-a)
+            n00=len(population)-shared-n10-n01
+            denominator=np.sqrt(float((shared+n10)*(shared+n01)*(n00+n10)*(n00+n01)))
+            pairs[tuple(sorted((first['identity'],second['identity'])))]=dict(
+                overlap_coefficient=shared/smaller if smaller else None,co_occurrence=shared,
+                smaller_concept_count=smaller,jaccard=shared/union if union else 0.,union=union,
+                phi_correlation=(shared*n00-n10*n01)/denominator if denominator else 0.)
+    return _overlap_figure(rows,diagonal,pairs,selected_group,selected_concept)
+
+
+def create_trajectory_plot_from_summary(clustering_results, clustering_summary_matrix, heritage_groups_order,
+                                        active_concept_ids, min_prevalence_pct=0, ordering_mode='order',
+                                        selected_cluster=None, occurrence_mode=None):
+    """Render each clinical/occurrence key from its own recorded cluster rows."""
+    concepts = _trajectory_concepts(heritage_groups_order,active_concept_ids)
+    labels = [f'C{index+1}' for index in range(clustering_results.get('optimal_cluster_count',2))]
+    source_counts = clustering_results.get('cluster_counts',{})
+    counts = {}
+    for label in labels:
+        try:counts[label] = int(source_counts.get(label,1))
+        except (ValueError,TypeError):counts[label] = 1
+    clusters,_ = _trajectory_cluster_stats(clustering_summary_matrix,concepts,labels,occurrence_mode)
+    overall = _trajectory_weighted_overall(concepts,clusters,counts)
+    return _trajectory_plot(concepts,overall,clusters,labels,counts,min_prevalence_pct,ordering_mode,selected_cluster)
+
+
+def create_overlap_plot_from_summary(clustering_results, pairwise_overlap_df, heritage_groups_order,
+                                     active_concept_ids, selected_group='overall', summary_metadata=None,
+                                     selected_concept=None):
+    """Use recorded, permitted group counts; legacy Jaccard never substitutes."""
+    from callbacks.composite_cluster_columns import _canonical_row, _scoped_row, _key
+    from data.occurrences import occurrence_number
+    rows=_overlap_rows(heritage_groups_order,active_concept_ids)
+    if pairwise_overlap_df is None:
+        pairwise_overlap_df=pd.DataFrame()
+    metadata=summary_metadata or {}
+    minimum=_overlap_count(metadata.get('min_cell_count',pairwise_overlap_df.attrs.get('min_cell_count')))
+    mode=metadata.get('occurrence_mode',pairwise_overlap_df.attrs.get('occurrence_mode','all'))
+    number=occurrence_number(mode)
+    references=[_canonical_row(row) for row in rows]
+    by_key={row['key']:row['identity'] for row in rows}
+    group=str(selected_group).replace('cluster_','C')
+    data=pairwise_overlap_df.loc[pairwise_overlap_df['group'].astype(str).eq(group)] if 'group' in pairwise_overlap_df else pd.DataFrame()
+    diagonals={}; pair_sources={}; diagonal_sources={}
+    def identity(record,side):
+        source={'CONCEPT_ID':record.get(f'concept_id_{side}')}
+        for field in ('ABSTRACTION_LEVEL','HERITAGE'):
+            column=f'{field.lower()}_{side}'
+            if column in record:
+                source[field]=record[column]
+        occurrence=f'occurrence_{side}'
+        if occurrence in record:
+            source['OCCURRENCE']=record[occurrence]
+        elif number is not None:
+            source['OCCURRENCE']=number
+        result=_scoped_row(_canonical_row(source,references=references),references)
+        return by_key.get(_key(result)) if result is not None else None
+    for record in data.to_dict('records'):
+        first,second=identity(record,1),identity(record,2)
+        if first is None or second is None:
+            continue
+        if first==second:
+            permitted=(_overlap_count(record['patient_count_permitted']) if 'patient_count_permitted' in record
+                       else _overlap_legacy_count(record.get('patient_count'),minimum))
+            diagonal_sources.setdefault(first,[]).append(dict(patient_count=permitted,prevalence=_overlap_number(record.get('prevalence'))))
+        else:
+            pair_sources.setdefault(tuple(sorted((first,second))),[]).append(record)
+    def consistent(values):
+        first=values[0]
+        return first if all(value==first for value in values) else None
+    for identity_,records in diagonal_sources.items():
+        diagonals[identity_]={field:consistent([record[field] for record in records]) for field in ('patient_count','prevalence')}
+    pairs={}
+    for key,records in pair_sources.items():
+        values=[]
+        for record in records:
+            numerator=(_overlap_count(record['co_occurrence_permitted']) if 'co_occurrence_permitted' in record
+                       else _overlap_legacy_count(record.get('co_occurrence'),minimum))
+            if 'smaller_concept_count' in record:
+                denominator=_overlap_count(record['smaller_concept_count'])
+            else:
+                counts=[diagonals.get(identity_,{}).get('patient_count') for identity_ in key]
+                denominator=min(counts) if all(value is not None for value in counts) else None
+            coefficient=None
+            if numerator is not None and denominator is not None and denominator>0 and numerator<=denominator:
+                if 'overlap_coefficient' in record:
+                    stored=_overlap_number(record['overlap_coefficient'])
+                    if stored is not None and 0<=stored<=1 and np.isclose(stored,numerator/denominator):
+                        coefficient=stored
+                else:
+                    coefficient=numerator/denominator
+            values.append(dict(overlap_coefficient=coefficient,co_occurrence=numerator,smaller_concept_count=denominator,
+                phi_correlation=_overlap_number(record.get('phi_correlation')),jaccard=_overlap_number(record.get('jaccard')),
+                union=_overlap_legacy_count(record.get('union'),minimum)))
+        pairs[key]={field:consistent([record[field] for record in values]) for field in values[0]}
+    return _overlap_figure(rows,diagonals,pairs,selected_group,selected_concept,
+                           coverage=pairwise_overlap_df.attrs.get('pairwise_coverage'))

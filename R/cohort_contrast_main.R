@@ -5,10 +5,23 @@
 #' @param controlTable Table for control cohort (tbl)
 #' @param pathToResults Path to the results folder, can be project's working directory
 #' @param domainsIncluded list of CDM domains to include
-#' @param prevalenceCutOff numeric > if set, removes all of the concepts which are not present (in target) more than prevalenceCutOff times
-#' @param topK numeric > if set, keeps this number of features in the analysis. Maximum number of features exported.
-#' @param presenceFilter numeric > if set, removes all features represented less than the given percentage
-#' @param complementaryMappingTable Mappingtable for mapping concept_ids if present, columns CONCEPT_ID, CONCEPT_NAME, NEW_CONCEPT_ID, NEW_CONCEPT_NAME, ABSTRACTION_LEVEL, TYPE
+#' @param minEnrichmentRatio Minimum target-to-control patient-prevalence ratio.
+#'   Selection keeps ratios strictly greater than this value. Default is 10.
+#'   For example, 2 means more than twice as prevalent. FALSE is equivalent to 0.
+#'   This selection cutoff is replaced when `maxConcepts` is supplied.
+#' @param maxConcepts Positive whole number limiting concepts ranked by enrichment,
+#'   or FALSE (default) for no limit. It caps each abstraction level before tests
+#'   and ranks selected concepts afterwards instead of using `minEnrichmentRatio`.
+#' @param minTargetPrevalence Patient-prevalence fraction used by the optional
+#'   correlation-combining step. For example, 0.01 means 1 percent. Default is
+#'   0.005. FALSE is equivalent to 0. It does not filter the initial statistical screen.
+#' @param complementaryMappingTable Optional data frame with `CONCEPT_ID`,
+#'   `NEW_CONCEPT_ID` and `NEW_CONCEPT_NAME`; column names are case-insensitive.
+#'   `ABSTRACTION_LEVEL` defaults to -1 and `TYPE` to `"custom"`. Uses the same
+#'   validation and merging rules as [applyConceptMapping()]. Mappings apply
+#'   after abstraction levels are generated and before the initial statistical
+#'   screen; unlisted concepts are retained. `NULL` or a valid empty table means
+#'   no custom mapping.
 #' @param runChi2YTests Boolean for running the CHI2Y test (chi-squared test
 #'   for two proportions with Yates continuity correction).
 #' @param runLogitTests boolean for logit-tests
@@ -16,7 +29,10 @@
 #' @param getSourceData boolean for fetching source data
 #' @param maximumAbstractionLevel Maximum level of abstraction allowed
 #' @param createOutputFiles Boolean for creating output files, the default value is TRUE
-#' @param complName Name of the output study directory
+#' @param studyName Name of the output study folder inside `pathToResults`.
+#'   Defaults to a timestamped name when saving.
+#' @param overwrite Whether to replace an existing study folder when saving.
+#'   Defaults to FALSE. An existing named destination is checked before analysis.
 #' @param runRemoveTemporalBias Logical; when `TRUE`, runs `removeTemporalBias()`
 #'   as an optional post-processing step.
 #' @param removeTemporalBiasArgs A list of additional arguments passed to
@@ -40,6 +56,18 @@
 #'   `maxDaysInBetween = 1`, and `heritageDriftAllowed = FALSE`.
 #' @param numCores Number of cores to allocate to parallel processing.
 #'   Defaults to 20 percent of detected cores (minimum 1).
+#' @param prevalenceCutOff Deprecated alias for \code{minEnrichmentRatio}.
+#' @param topK Deprecated alias for \code{maxConcepts}. The legacy value zero
+#'   disables the limit, as does \code{FALSE}; \code{maxConcepts = 0} is invalid.
+#' @param presenceFilter Deprecated alias for \code{minTargetPrevalence}.
+#' @param complName Deprecated alias for \code{studyName}.
+#' @details
+#' Existing calls using the deprecated names remain supported and produce one
+#' warning listing the replacement names. Supplying an old name together with
+#' its replacement is an error, even when the values are equal. Omitted aliases
+#' do not override the new defaults. An explicitly supplied \code{complName = NULL}
+#' retains automatic study naming. The original positional argument order is
+#' unchanged; use the new names when updating scripts.
 #' @return A CohortContrastObject. This is a list with the main analysis tables
 #'   data_patients, data_initial, data_person, data_features, conceptsData,
 #'   complementaryMappingTable, selectedFeatureData, trajectoryDataList, and
@@ -82,9 +110,9 @@
 #'     targetTable = targetTable,
 #'     controlTable = controlTable,
 #'     pathToResults = tempdir(),
-#'     prevalenceCutOff = 1,
-#'     topK = 3,
-#'     presenceFilter = FALSE,
+#'     minEnrichmentRatio = 1,
+#'     maxConcepts = 3,
+#'     minTargetPrevalence = FALSE,
 #'     runChi2YTests = TRUE,
 #'     runLogitTests = TRUE,
 #'     createOutputFiles = FALSE,
@@ -110,9 +138,9 @@ CohortContrast <- function(cdm,
                              "Visit detail",
                              "Death"
                            ),
-                           prevalenceCutOff = 10,
-                           topK = FALSE,
-                           presenceFilter = 0.005,
+                           minEnrichmentRatio = 10,
+                           maxConcepts = FALSE,
+                           minTargetPrevalence = 0.005,
                            complementaryMappingTable = NULL,
                            runChi2YTests = TRUE,
                            runLogitTests = TRUE,
@@ -120,16 +148,93 @@ CohortContrast <- function(cdm,
                            getSourceData = FALSE,
                            maximumAbstractionLevel = 5,
                            createOutputFiles = TRUE,
-                           complName = NULL,
+                           studyName = NULL,
                            runRemoveTemporalBias = FALSE,
                            removeTemporalBiasArgs = list(),
                            runAutomaticHierarchyCombineConcepts = FALSE,
                            automaticHierarchyCombineConceptsArgs = list(),
                            runAutomaticCorrelationCombineConcepts = FALSE,
                            automaticCorrelationCombineConceptsArgs = list(),
-                           numCores = max(1L, ceiling(0.2 * parallel::detectCores()), na.rm = TRUE)
+                           numCores = max(1L, ceiling(0.2 * parallel::detectCores()), na.rm = TRUE),
+                           overwrite = FALSE,
+                           prevalenceCutOff = NULL,
+                           topK = NULL,
+                           presenceFilter = NULL,
+                           complName = NULL
                            ) {
 
+  aliases <- c(prevalenceCutOff = "minEnrichmentRatio", topK = "maxConcepts",
+               presenceFilter = "minTargetPrevalence", complName = "studyName")
+  oldProvided <- c(!missing(prevalenceCutOff), !missing(topK),
+                   !missing(presenceFilter), !missing(complName))
+  newProvided <- c(!missing(minEnrichmentRatio), !missing(maxConcepts),
+                   !missing(minTargetPrevalence), !missing(studyName))
+  conflicts <- oldProvided & newProvided
+  if (any(conflicts)) {
+    pairs <- paste0("`", names(aliases)[conflicts], "` and `", aliases[conflicts], "`")
+    stop("Supply only one argument name for each setting: ", paste(pairs, collapse = ", "), ".", call. = FALSE)
+  }
+  if (oldProvided[[1]]) minEnrichmentRatio <- prevalenceCutOff
+  if (oldProvided[[2]]) {
+    maxConcepts <- topK
+    # Historical topK comparisons treated numeric zero as FALSE.
+    if (is.numeric(topK) && length(topK) == 1L && is.finite(topK) && topK == 0) {
+      maxConcepts <- FALSE
+    }
+  }
+  if (oldProvided[[3]]) minTargetPrevalence <- presenceFilter
+  if (oldProvided[[4]]) studyName <- complName
+  if (any(oldProvided)) {
+    replacements <- paste0(names(aliases)[oldProvided], " -> ", aliases[oldProvided])
+    warning("Deprecated CohortContrast argument names: ", paste(replacements, collapse = ", "),
+            ". Use the replacement names in new code.", call. = FALSE)
+  }
+
+  if (!is.logical(overwrite) || length(overwrite) != 1L || is.na(overwrite)) {
+    stop("`overwrite` must be TRUE or FALSE.", call. = FALSE)
+  }
+  if (!isFALSE(minEnrichmentRatio) &&
+      (!is.numeric(minEnrichmentRatio) || length(minEnrichmentRatio) != 1L ||
+       !is.finite(minEnrichmentRatio) || minEnrichmentRatio < 0)) {
+    stop("`minEnrichmentRatio` must be a non-negative number or FALSE.", call. = FALSE)
+  }
+  if (!isFALSE(minTargetPrevalence) &&
+      (!is.numeric(minTargetPrevalence) || length(minTargetPrevalence) != 1L ||
+       !is.finite(minTargetPrevalence) || minTargetPrevalence < 0 || minTargetPrevalence > 1)) {
+    stop("`minTargetPrevalence` must be a fraction from 0 to 1 or FALSE (0.01 means 1%).", call. = FALSE)
+  }
+  if (!isFALSE(maxConcepts) &&
+      (!is.numeric(maxConcepts) || length(maxConcepts) != 1L ||
+       !is.finite(maxConcepts) || maxConcepts < 1 || maxConcepts != floor(maxConcepts))) {
+    stop("`maxConcepts` must be a positive whole number or FALSE.", call. = FALSE)
+  }
+  if (!is.null(studyName) &&
+      (!is.character(studyName) || length(studyName) != 1L || is.na(studyName) ||
+       !nzchar(trimws(studyName)) || studyName %in% c(".", "..") ||
+       grepl("[/\\\\]", studyName))) {
+    stop("`studyName` must be one folder name without path separators.", call. = FALSE)
+  }
+  validateStudyFolderPath(pathToResults, "pathToResults")
+  pathToResults <- path.expand(pathToResults)
+  if (file.exists(pathToResults) && !dir.exists(pathToResults)) {
+    stop("`pathToResults` is an existing file.", call. = FALSE)
+  }
+  if (isTRUE(createOutputFiles)) {
+    if (is.null(studyName)) studyName <- paste0("CohortContrast_", format(Sys.time(), "%Y%m%d_%H%M%S"))
+    studyPath <- file.path(pathToResults, studyName)
+    if (file.exists(studyPath) && (!overwrite || !dir.exists(studyPath))) {
+      stop("Study destination already exists: ", studyPath,
+           ". Use another studyName or `overwrite = TRUE` to replace a study folder.", call. = FALSE)
+    }
+  }
+
+  # Keep the existing calculation and stored configuration fields unchanged.
+  complName <- studyName
+  prevalenceCutOff <- minEnrichmentRatio
+  presenceFilter <- minTargetPrevalence
+  topK <- maxConcepts
+
+  complementaryMappingTable <- normalizeComplementaryMappingTable(complementaryMappingTable)
   preparedInputs <- prepareCohortInputs(
     cdm = cdm,
     targetTable = targetTable,
@@ -140,7 +245,6 @@ CohortContrast <- function(cdm,
   pathToResults <- preparedInputs$pathToResults
   targetCohortId <- 2
 
-  complementaryMappingTable <- normalizeComplementaryMappingTable(complementaryMappingTable)
   config <- buildCohortContrastConfig(
     complName = complName,
     domainsIncluded = domainsIncluded,
@@ -182,6 +286,9 @@ CohortContrast <- function(cdm,
     )
   }
 
+  data$config$maximumAbstractionLevel <- maximumAbstractionLevel
+  data$config$numCores <- numCores
+  data$comparisonSource <- captureComparisonSource(data)
   data <- createDataFeatures(data, topK)
   data <- handleTests(
     data = data,
@@ -226,11 +333,14 @@ CohortContrast <- function(cdm,
       runLogitTests = runLogitTests,
       createOutputFiles = FALSE
     )
+    # Older optional processors operate on the selected legacy projection.
+    # Do not advertise their pre-processing source as the current full target.
+    data$comparisonSource <- captureComparisonSource(data, complete = FALSE)
   }
 
   if (createOutputFiles) {
     createPathToResults(pathToResults = pathToResults)
-    saveResult(data, pathToResults)
+    saveResult(data, pathToResults, overwrite = overwrite)
   }
 
   return(data)
@@ -255,7 +365,7 @@ prepareCohortInputs <- function(cdm,
   cli::cli_alert_info("Making sure target and cohort tables are correct")
   assertRequiredCohortTable(targetTable)
   assertRequiredCohortTable(controlTable)
-  pathToResults <- convertToAbsolutePath(pathToResults)
+  pathToResults <- normalizePath(pathToResults, winslash = "/", mustWork = FALSE)
 
   list(
     cdm = createCohortContrastCdm(cdm = cdm, targetTable = targetTable, controlTable = controlTable),
@@ -264,36 +374,8 @@ prepareCohortInputs <- function(cdm,
 }
 
 normalizeComplementaryMappingTable <- function(complementaryMappingTable) {
-  requiredColumns <- c(
-    "CONCEPT_ID",
-    "CONCEPT_NAME",
-    "NEW_CONCEPT_ID",
-    "NEW_CONCEPT_NAME",
-    "ABSTRACTION_LEVEL",
-    "TYPE"
-  )
-  if (!is.data.frame(complementaryMappingTable)) {
-    return(emptyComplementaryMappingTable())
-  }
-
-  colnames(complementaryMappingTable) <- toupper(colnames(complementaryMappingTable))
-  missingColumns <- setdiff(requiredColumns, colnames(complementaryMappingTable))
-  if (length(missingColumns) > 0) {
-    cli::cli_warn("`complementaryMappingTable` is missing required columns: {paste(missingColumns, collapse = ', ')}")
-    for (column in missingColumns) {
-      if (column == "TYPE") {
-        complementaryMappingTable[[column]] <- rep("custom", nrow(complementaryMappingTable))
-      } else if (column %in% c("CONCEPT_ID", "NEW_CONCEPT_ID", "ABSTRACTION_LEVEL")) {
-        complementaryMappingTable[[column]] <- rep(NA_integer_, nrow(complementaryMappingTable))
-      } else {
-        complementaryMappingTable[[column]] <- rep(NA_character_, nrow(complementaryMappingTable))
-      }
-    }
-  } else {
-    cli::cli_alert_success("Inserted `complementaryMappingTable` has the correct format")
-  }
-
-  complementaryMappingTable[, requiredColumns, drop = FALSE]
+  if (is.null(complementaryMappingTable)) return(emptyComplementaryMappingTable())
+  validateConceptMappingTable(complementaryMappingTable)
 }
 
 buildCohortContrastConfig <- function(complName,
@@ -446,7 +528,24 @@ runOptionalWorkflowSteps <- function(data,
       reservedNames = "data",
       stepLabel = "automaticHierarchyCombineConcepts()"
     )
-    data <- do.call(automaticHierarchyCombineConcepts, c(list(data = data), callArgs))
+    hierarchyInput <- data
+    # Optional legacy processors share one flat projection. The main workflow
+    # captures their final source after all processors have completed.
+    legacyHierarchyInput <- !hasComparisonStudy(hierarchyInput)
+    if (legacyHierarchyInput) hierarchyInput$comparisonSource <- NULL
+    data <- do.call(automaticHierarchyCombineConcepts, c(list(data = hierarchyInput), callArgs))
+    if (legacyHierarchyInput && hasComparisonStudy(data)) {
+      baseline <- data.table::copy(data$target$hierarchyMappingState)
+      flat <- data.table::copy(data)
+      if (length(data$comparisons)) {
+        projection <- comparisonAsLegacy(data, data$activeComparison, restrictFeatures = FALSE)
+        flat[names(projection)] <- projection
+      }
+      flat[c("schemaVersion", "target", "comparisons", "activeComparison", "revision")] <- NULL
+      flat$comparisonSource <- NULL
+      flat$config$hierarchyMappingState <- baseline
+      data <- flat
+    }
     stepsApplied <- TRUE
   }
 
@@ -475,7 +574,7 @@ runOptionalWorkflowSteps <- function(data,
 
 initializeCohortContrastData <- function(data, cdm, config, complementaryMappingTable) {
   data$config <- config
-  data$complementaryMappingTable <- complementaryMappingTable
+  data$complementaryMappingTable <- emptyComplementaryMappingTable()
   data$conceptsData <- list(
     concept_ancestor = cdm$concept_ancestor %>% as.data.frame(),
     concept = cdm$concept %>% as.data.frame() %>% dplyr::filter(is.na(.data$invalid_reason))
@@ -489,17 +588,11 @@ applyAbstractionMappings <- function(data,
                                      getAllAbstractions,
                                      maximumAbstractionLevel,
                                      numCores) {
-  needsMapping <- getAllAbstractions || nrow(complementaryMappingTable) > 0
-  if (!needsMapping) {
-    return(data)
-  }
-
-  cl <- parallel::makeCluster(numCores)
-  on.exit(parallel::stopCluster(cl), add = TRUE)
-  doParallel::registerDoParallel(cl)
-
+  complementaryMappingTable <- normalizeComplementaryMappingTable(complementaryMappingTable)
   if (getAllAbstractions) {
-    data$data_patients$PERSON_ID <- as.integer(data$data_patients$PERSON_ID)
+    cl <- parallel::makeCluster(numCores)
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+    doParallel::registerDoParallel(cl)
     assertAncestryCompleteness(cdm)
     printCustomMessage("Get data for all concept abstraction levels ...")
     maxMinLevels <- data$conceptsData$concept_ancestor %>%
@@ -519,13 +612,11 @@ applyAbstractionMappings <- function(data,
         maxMinDataFrame = maxMinLevels
       )
       abstractionMapping <- updateMapping(abstractionMapping)
-      newData <- handleMapping(
+      handleMapping(
         data = data,
         complementaryMappingTable = abstractionMapping,
         abstractionLevel = maxAbstraction
       )
-      newData$PERSON_ID <- as.integer(newData$PERSON_ID)
-      newData
     }
     data$data_patients <- rbind(data$data_patients, newDataPatients)
   }
@@ -534,19 +625,11 @@ applyAbstractionMappings <- function(data,
     return(data)
   }
 
-  complementaryMappingTable <- updateMapping(complementaryMappingTable)
-  dataMapped <- data$data_patients[0, ]
-  for (abstractionLevel in unique(complementaryMappingTable$ABSTRACTION_LEVEL)) {
-    dataMappedAbstraction <- handleMapping(data, complementaryMappingTable, abstractionLevel)
-    dataMapped <- rbind(dataMapped, dataMappedAbstraction)
-    conceptIdsToRemove <- complementaryMappingTable %>%
-      dplyr::filter(.data$ABSTRACTION_LEVEL == abstractionLevel) %>%
-      dplyr::pull(.data$CONCEPT_ID)
-    data$data_patients <- data$data_patients %>%
-      dplyr::filter(!(.data$CONCEPT_ID %in% conceptIdsToRemove & .data$ABSTRACTION_LEVEL == abstractionLevel))
-  }
-  data$data_patients <- rbind(data$data_patients, dataMapped)
-  data$complementaryMappingTable <- complementaryMappingTable
+  remapped <- remapConceptPatients(
+    data$data_patients, complementaryMappingTable, data$complementaryMappingTable
+  )
+  data$data_patients <- remapped$patients
+  data$complementaryMappingTable <- remapped$history
   data
 }
 

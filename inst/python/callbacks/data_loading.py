@@ -5,7 +5,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
-from dash import Input, Output, State, dcc, html
+from dash import Input, Output, State, dash_table, dcc, html, no_update
 from dash_ag_grid import AgGrid
 
 from callbacks.common import (
@@ -13,7 +13,8 @@ from callbacks.common import (
     scoped_study_key as build_scoped_study_key,
 )
 from callbacks.session_state import touch_session
-from data.processing import calculate_concept_metrics_from_patients, create_ordinal_concepts
+from data.processing import patient_feature_rows, incremental_patient_feature_rows
+from data.occurrences import occurrence_columns, row_identity
 from layout.app_shell import build_welcome_content
 from layout.dashboard_tab import build_dashboard_tab, build_dashboard_table
 from utils.helpers import convert_list_columns_to_strings, format_column_name
@@ -26,6 +27,67 @@ def _merge_median_column(df: pd.DataFrame) -> pd.DataFrame:
         )
         df = df.drop(columns=["MEDIAN_FIRST_OCCURRENCE_median"])
     return df
+
+
+def _summary_first_occurrence_column(features, first_occurrences):
+    """Attach patient-first timing only within an unambiguous clinical family."""
+    result = features.drop(columns="MEDIAN_FIRST_OCCURRENCE", errors="ignore").copy()
+    result["MEDIAN_FIRST_OCCURRENCE"] = np.nan
+    required = {"CONCEPT_ID", "time_median"}
+    if not isinstance(first_occurrences, pd.DataFrame) or not required.issubset(first_occurrences):
+        return result
+    keys = ["CONCEPT_ID"] + [column for column in ("HERITAGE", "ABSTRACTION_LEVEL")
+                             if column in result and column in first_occurrences]
+    family_columns = [column for column in ("CONCEPT_ID", "HERITAGE", "ABSTRACTION_LEVEL") if column in result]
+
+    def scope(record, columns):
+        values = []
+        for column in columns:
+            value = record.get(column)
+            if value is None or pd.isna(value):
+                values.append(None)
+            elif column in {"CONCEPT_ID", "ABSTRACTION_LEVEL"}:
+                value = str(value)
+                values.append(value[:-2] if value.endswith(".0") else value)
+            else:
+                values.append(str(value))
+        return tuple(values)
+
+    families = {}
+    feature_records = result.to_dict("records")
+    for record in feature_records:
+        families.setdefault(scope(record, keys), set()).add(scope(record, family_columns))
+    timings = {}
+    for record in first_occurrences.to_dict("records"):
+        value = pd.to_numeric(record.get("time_median"), errors="coerce")
+        timings.setdefault(scope(record, keys), []).append(value)
+    resolved = {}
+    for key, values in timings.items():
+        # A legacy table without domain/level cannot supply a shared-ID family
+        # unless that family is unique. Conflicts and disclosure nulls stay NA.
+        if len(families.get(key, ())) == 1 and all(pd.notna(value) and np.isfinite(value) for value in values):
+            if all(value == values[0] for value in values):
+                resolved[key] = values[0]
+    result["MEDIAN_FIRST_OCCURRENCE"] = [resolved.get(scope(record, keys), np.nan) for record in feature_records]
+    return result
+
+
+def _study_load_result(study, table, dashboard, trigger, mode):
+    return {"study": study, "table": table, "dashboard": dashboard, "trigger": trigger, "mode": mode}
+
+
+def _decision_log_tab(parquet_data):
+    decision_log = parquet_data.get("concept_log", pd.DataFrame())
+    content = (dash_table.DataTable(
+        id="concept-decision-log", data=decision_log.astype(object).where(decision_log.notna(), None).to_dict("records"),
+        columns=[{"name": format_column_name(column), "id": column} for column in decision_log],
+        filter_action="native", sort_action="native", page_size=20,
+        style_table={"overflowX": "auto"}, style_cell={"textAlign": "left", "whiteSpace": "normal", "height": "auto"},
+    ) if not decision_log.empty else html.P("No concept decisions have been recorded."))
+    return dcc.Tab(label="Decision log", value="decision-log", children=[
+        html.Div([html.H3("Concept decisions"), html.P("Reasons and mapping history shared by this study's comparisons."), content],
+                 style={"padding": "20px"})
+    ])
 
 
 def register_data_loading_callbacks(
@@ -47,7 +109,6 @@ def register_data_loading_callbacks(
     """Register callbacks for loading study data and building tab content."""
     DATA_DIR = data_dir
     cache = cache_store
-    loaded_parquet_data = loaded_parquet_data_store
     dashboard_show_state = dashboard_show_state_store
     build_help_tab_content = build_help_tab_content_fn
     logger = logger_obj
@@ -58,10 +119,7 @@ def register_data_loading_callbacks(
     _show_ordinals_for_active_mains = show_ordinals_for_active_mains_fn
     _hide_ordinals_for_active_mains = hide_ordinals_for_active_mains_fn
     @app.callback(
-        [Output("table-container", "children"),
-         Output("dashboard-data-store", "data"),
-         Output("clustering-trigger-store", "data"),
-         Output("data-mode-store", "data")],
+        Output("study-load-result", "data"),
         Input("selected-study-store", "data"),
         [State("target-prevalence-range", "value"),
          State("ratio-range", "value"),
@@ -96,7 +154,7 @@ def register_data_loading_callbacks(
         
         if selected_study is None:
             logger.info("No study selected, returning welcome message")
-            return (html.Div([build_welcome_content()]), None, None, None)
+            return _study_load_result(None, html.Div([build_welcome_content()]), None, None, None)
 
         scoped_study_key = build_scoped_study_key(selected_study, session_id)
         touch_session(session_id, dashboard_show_state, logger_obj=logger)
@@ -106,24 +164,40 @@ def register_data_loading_callbacks(
             selected_study,
             DATA_DIR,
             cache,
-            loaded_parquet_data,
+            {},  # A spawned worker's mirror is private, not foreground data.
         )
         if parquet_data is None:
             logger.error(f"Study folder not found or error loading: {selected_study}")
-            return (html.Div(f"Study folder {selected_study} not found."), None, None, None)
+            return _study_load_result(selected_study, html.Div("The selected study could not be loaded."), None, None, None)
         
         logger.info(f"Loaded keys: {list(parquet_data.keys())}")
         logger.info(f"Data mode: {parquet_data.get('_mode', 'unknown')}")
         
         if not parquet_data:
-            return (html.Div(f"No parquet files found for {selected_study}."), None, None, None)
+            return _study_load_result(selected_study, html.Div("No data files were found for the selected study."), None, None, None)
         
         # Detect data mode from loaded data
         data_mode = parquet_data.get("_mode", "patient")
         logger.info(f"Processing study in {data_mode} mode")
+        retained = parquet_data.get("data_features" if data_mode == "patient" else "data_features_summary",
+                                    parquet_data.get("concept_summaries"))
+        zero_occurrence = (isinstance(retained, pd.DataFrame) and not retained.empty
+                           and parquet_data.get("_occurrence_mode", "all") != "all"
+                           and "TARGET_SUBJECT_COUNT" in retained
+                           and pd.to_numeric(retained.TARGET_SUBJECT_COUNT, errors="coerce").eq(0).all())
+        if isinstance(retained, pd.DataFrame) and (retained.empty or zero_occurrence):
+            empty_view = html.Div([
+                html.H3("No supported target occurrences" if zero_occurrence else "No retained concepts"),
+                html.P("No target patients have this selected occurrence. Full cohort membership and feature testing families are retained."
+                       if zero_occurrence else "All concepts have been removed from this comparison. Patient membership and decision history are retained."),
+            ], style={"padding": "20px"})
+            table = html.Div(dcc.Tabs(id="main-tabs", value="dashboard", children=[
+                dcc.Tab(label="Dashboard", value="dashboard", children=[empty_view]), _decision_log_tab(parquet_data)
+            ]))
+            return _study_load_result(selected_study, table, [], None, data_mode)
         
         # Load study description if available
-        study_folder = DATA_DIR / selected_study
+        study_folder = Path(parquet_data.get("_disease_folder") or parquet_data.get("_comparison_root") or (DATA_DIR / selected_study))
         desc_file = study_folder / "desc.txt"
         study_description = None
         if desc_file.exists():
@@ -139,34 +213,40 @@ def register_data_loading_callbacks(
         if data_mode == "summary" and "concept_summaries" in parquet_data:
             logger.info("Using SUMMARY mode data processing")
             
-            df_features = parquet_data["concept_summaries"].copy()
+            df_features = _summary_first_occurrence_column(
+                parquet_data["concept_summaries"], parquet_data.get("_actual_first_occurrence_summaries")
+            )
             
+            df_features["MEDIAN_TIME_TO_EVENT"] = df_features.get("time_median", np.nan)
+
             # Ensure required columns exist
             if "TARGET_SUBJECT_PREVALENCE" not in df_features.columns:
-                df_features["TARGET_SUBJECT_PREVALENCE"] = 0
+                df_features["TARGET_SUBJECT_PREVALENCE"] = np.nan
             if "PREVALENCE_DIFFERENCE_RATIO" not in df_features.columns:
-                df_features["PREVALENCE_DIFFERENCE_RATIO"] = 0
-            if "MEDIAN_FIRST_OCCURRENCE" not in df_features.columns:
-                df_features["MEDIAN_FIRST_OCCURRENCE"] = df_features.get("time_median", None)
+                df_features["PREVALENCE_DIFFERENCE_RATIO"] = np.nan
             if "IS_ORDINAL" not in df_features.columns:
                 df_features["IS_ORDINAL"] = False
                 
             # Add ordinal summaries if available
             if "ordinal_summaries" in parquet_data:
-                ordinal_df = parquet_data["ordinal_summaries"].copy()
+                ordinal_df = _summary_first_occurrence_column(
+                    occurrence_columns(parquet_data["ordinal_summaries"]),
+                    parquet_data.get("_actual_first_occurrence_summaries")
+                )
                 if "IS_ORDINAL" not in ordinal_df.columns:
                     ordinal_df["IS_ORDINAL"] = True
-                if "MEDIAN_FIRST_OCCURRENCE" not in ordinal_df.columns:
-                    ordinal_df["MEDIAN_FIRST_OCCURRENCE"] = ordinal_df.get("time_median", None)
+                ordinal_df["MEDIAN_TIME_TO_EVENT"] = ordinal_df.get("time_median", np.nan)
                 df_features = pd.concat([df_features, ordinal_df], ignore_index=True)
             
+            df_features = occurrence_columns(df_features)
+
             # Create df_dashboard directly from df_features for summary mode
-            required_cols = ["CONCEPT_NAME", "HERITAGE", "TARGET_SUBJECT_PREVALENCE", "PREVALENCE_DIFFERENCE_RATIO", "CONCEPT_ID"]
+            required_cols = ["CONCEPT_NAME", "ABSTRACTION_LEVEL", "HERITAGE", "TARGET_SUBJECT_PREVALENCE", "CONTROL_SUBJECT_PREVALENCE", "COMPARATOR_SUBJECT_PREVALENCE", "PREVALENCE_DIFFERENCE_RATIO", "CONCEPT_ID", "CHI2Y", "CHI2Y_P_VALUE", "LOGITTEST", "LOGITTEST_P_VALUE", "OCCURRENCE"]
             available_cols = [col for col in required_cols if col in df_features.columns]
             df_dashboard = df_features[available_cols].copy()
             
             # Preserve linking columns
-            for col in ["ORIGINAL_CONCEPT_ID", "ORDINAL", "IS_ORDINAL", "MEDIAN_FIRST_OCCURRENCE"]:
+            for col in ["ORIGINAL_CONCEPT_ID", "ORDINAL", "IS_ORDINAL", "MEDIAN_FIRST_OCCURRENCE", "MEDIAN_TIME_TO_EVENT"]:
                 if col in df_features.columns:
                     df_dashboard[col] = df_features[col]
             
@@ -178,27 +258,23 @@ def register_data_loading_callbacks(
             # Add a "show" column based on stored state
             concept_ids = df_dashboard.get("CONCEPT_ID", range(len(df_dashboard))).tolist()
             df_dashboard["_concept_id"] = concept_ids
+            df_dashboard["_row_id"] = [row_identity(row, selected_study) for row in df_dashboard.to_dict("records")]
+            state_ids = df_dashboard["_row_id"].tolist()
             df_dashboard["_show"] = [
-                dashboard_show_state[scoped_study_key].get(cid, True) for cid in concept_ids
+                dashboard_show_state[scoped_study_key].get(cid, True) for cid in state_ids
             ]
             
             # Scale TARGET_SUBJECT_PREVALENCE to 0-100%
             if "TARGET_SUBJECT_PREVALENCE" in df_dashboard.columns:
                 df_dashboard["TARGET_SUBJECT_PREVALENCE_PCT"] = df_dashboard["TARGET_SUBJECT_PREVALENCE"] * 100
             else:
-                df_dashboard["TARGET_SUBJECT_PREVALENCE_PCT"] = 0
+                df_dashboard["TARGET_SUBJECT_PREVALENCE_PCT"] = np.nan
             
             # Handle PREVALENCE_DIFFERENCE_RATIO
             if "PREVALENCE_DIFFERENCE_RATIO" in df_dashboard.columns:
-                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = df_dashboard["PREVALENCE_DIFFERENCE_RATIO"].copy()
-                df_dashboard.loc[
-                    (df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] > 100) | 
-                    (df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"].isna()) |
-                    (~np.isfinite(df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"])),
-                    "PREVALENCE_DIFFERENCE_RATIO_DISPLAY"
-                ] = 100
+                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = df_dashboard["PREVALENCE_DIFFERENCE_RATIO"].clip(upper=100)
             else:
-                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = 0
+                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = np.nan
             
             # Convert list columns to strings
             df_dashboard = convert_list_columns_to_strings(df_dashboard)
@@ -255,20 +331,20 @@ def register_data_loading_callbacks(
     
             # Sync DataFrame _show values from filtered list.
             concept_id_to_show = {
-                row.get("_concept_id"): bool(row.get("_show", False))
+                row.get("_row_id"): bool(row.get("_show", False))
                 for row in dashboard_data_list
-                if row.get("_concept_id") is not None
+                if row.get("_row_id") is not None
             }
             for idx in df_dashboard.index:
-                cid = df_dashboard.loc[idx, "_concept_id"]
+                cid = df_dashboard.loc[idx, "_row_id"]
                 if cid in concept_id_to_show:
                     df_dashboard.loc[idx, "_show"] = concept_id_to_show[cid]
     
             # Update stored state
             dashboard_show_state[scoped_study_key] = {
-                row["_concept_id"]: bool(row.get("_show", True))
+                row["_row_id"]: bool(row.get("_show", True))
                 for row in dashboard_data_list
-                if row.get("_concept_id") is not None
+                if row.get("_row_id") is not None
             }
     
             dashboard_data = dashboard_data_list
@@ -279,6 +355,7 @@ def register_data_loading_callbacks(
                     study_description=study_description,
                     concept_count=len(df_dashboard),
                     summary_mode=True,
+                    occurrence_mode=parquet_data.get("_occurrence_mode", "all"),
                 )
             )
             
@@ -286,10 +363,9 @@ def register_data_loading_callbacks(
         elif "data_features" in parquet_data:
             df_features = parquet_data["data_features"].copy()
             
-            # Filter for ABSTRACTION_LEVEL = -1
-            if "ABSTRACTION_LEVEL" in df_features.columns:
-                df_features = df_features[df_features["ABSTRACTION_LEVEL"] == -1].copy()
-            
+            # Retained abstraction levels are separate clinical families, just
+            # as in summary mode; metrics below already use the full row key.
+
             # Filter out concepts that are never present in target patients
             # Check if TARGET_SUBJECT_COUNT or TARGET_SUBJECT_PREVALENCE is available
             if "TARGET_SUBJECT_COUNT" in df_features.columns:
@@ -305,202 +381,41 @@ def register_data_loading_callbacks(
                     (df_patients["COHORT_DEFINITION_ID"] == "target") & 
                     (df_patients["PREVALENCE"] > 0)
                 ]
-                # Use both CONCEPT_ID and HERITAGE for filtering
-                if "HERITAGE" in target_patients.columns and "HERITAGE" in df_features.columns:
-                    target_concept_heritage = target_patients[["CONCEPT_ID", "HERITAGE"]].drop_duplicates()
-                    df_features = df_features.merge(
-                        target_concept_heritage,
-                        on=["CONCEPT_ID", "HERITAGE"],
-                        how="inner"
-                    )
-                else:
-                    # Fallback to CONCEPT_ID only if HERITAGE is missing
-                    target_concepts = target_patients["CONCEPT_ID"].unique()
-                    df_features = df_features[df_features["CONCEPT_ID"].isin(target_concepts)].copy()
-            
-            # Create ordinal concept variants (1st, 2nd, 3rd, etc.)
-            if "data_patients" in parquet_data:
-                df_features = create_ordinal_concepts(parquet_data["data_patients"], df_features)
-            
-            # Recalculate metrics from data_patients for all concepts (main + ordinals)
-            if "data_patients" in parquet_data and "data_initial" in parquet_data:
-                # Calculate metrics for all concepts
-                metrics_df = calculate_concept_metrics_from_patients(
-                    parquet_data["data_patients"],
-                    parquet_data["data_initial"],
-                    df_features
+                presence_keys = [column for column in ("CONCEPT_ID", "HERITAGE", "ABSTRACTION_LEVEL")
+                                 if column in target_patients and column in df_features]
+                df_features = df_features.merge(
+                    target_patients[presence_keys].drop_duplicates(),
+                    on=presence_keys,
+                    how="inner",
+                    validate="many_to_one",
                 )
-                
-                # Merge metrics back to df_features, using main concept values as fallback
-                if "HERITAGE" in df_features.columns and "HERITAGE" in metrics_df.columns:
-                    df_features = df_features.merge(
-                        metrics_df,
-                        on=["CONCEPT_ID", "HERITAGE"],
-                        how="left",
-                        suffixes=("", "_new")
-                    )
-                else:
-                    df_features = df_features.merge(
-                        metrics_df,
-                        on="CONCEPT_ID",
-                        how="left",
-                        suffixes=("", "_new")
-                    )
-                
-                # Update with new calculated values, fallback to original for missing values
-                # This is 3-5x faster than iterrows() for datasets with many ordinal concepts
-                if "TARGET_SUBJECT_PREVALENCE_new" in df_features.columns:
-                    # For ordinal concepts, use new value if available, otherwise use main concept value
-                    # Vectorized approach: create lookup map for main concepts first
-                    if "IS_ORDINAL" in df_features.columns and "ORIGINAL_CONCEPT_ID" in df_features.columns:
-                        # Build lookup map for main concepts (non-ordinals) - much faster than repeated lookups
-                        main_concepts = df_features[df_features.get("IS_ORDINAL", pd.Series([False] * len(df_features))) == False]
-                        if not main_concepts.empty:
-                            # Create multi-index lookup using vectorized operations
-                            # Create multi-index lookup: (CONCEPT_ID, HERITAGE) -> (prevalence, ratio)
-                            main_lookup = {}
-                            concept_ids = main_concepts["CONCEPT_ID"].values
-                            heritages = main_concepts["HERITAGE"].values
-                            prevalences = main_concepts["TARGET_SUBJECT_PREVALENCE"].values
-                            ratios = main_concepts["PREVALENCE_DIFFERENCE_RATIO"].values
-                            for concept_id, heritage, prev, ratio in zip(concept_ids, heritages, prevalences, ratios):
-                                key = (concept_id, heritage)
-                                main_lookup[key] = (prev, ratio)
-                            
-                            # Vectorized: find all ordinal concepts that need fallback values
-                            ordinal_mask = (
-                                df_features.get("IS_ORDINAL", pd.Series([False] * len(df_features))) == True
-                            ) & df_features["TARGET_SUBJECT_PREVALENCE_new"].isna()
-                            
-                            if ordinal_mask.any():
-                                # Update only the rows that need fallback
-                                for idx in df_features[ordinal_mask].index:
-                                    row = df_features.loc[idx]
-                                    original_id = row.get("ORIGINAL_CONCEPT_ID")
-                                    heritage = row.get("HERITAGE")
-                                    if original_id is not None:
-                                        lookup_key = (original_id, heritage)
-                                        if lookup_key in main_lookup:
-                                            prev, ratio = main_lookup[lookup_key]
-                                            df_features.loc[idx, "TARGET_SUBJECT_PREVALENCE_new"] = prev
-                                            df_features.loc[idx, "PREVALENCE_DIFFERENCE_RATIO_new"] = ratio
-                    
-                    df_features["TARGET_SUBJECT_PREVALENCE"] = df_features["TARGET_SUBJECT_PREVALENCE_new"].fillna(df_features["TARGET_SUBJECT_PREVALENCE"])
-                    df_features["PREVALENCE_DIFFERENCE_RATIO"] = df_features["PREVALENCE_DIFFERENCE_RATIO_new"].fillna(df_features["PREVALENCE_DIFFERENCE_RATIO"])
-                    df_features = df_features.drop(columns=["TARGET_SUBJECT_PREVALENCE_new", "PREVALENCE_DIFFERENCE_RATIO_new"])
             
-            # Select only the required columns, but also include CONCEPT_ID for merging
-            required_cols = ["CONCEPT_NAME", "HERITAGE", "TARGET_SUBJECT_PREVALENCE", "PREVALENCE_DIFFERENCE_RATIO"]
-            available_cols = [col for col in required_cols if col in df_features.columns]
-            # Always include CONCEPT_ID if it exists
-            if "CONCEPT_ID" in df_features.columns:
-                available_cols.append("CONCEPT_ID")
-            df_dashboard = df_features[available_cols].copy()
-            
-            # Preserve linking columns if they exist
-            if "ORIGINAL_CONCEPT_ID" in df_features.columns:
-                df_dashboard["ORIGINAL_CONCEPT_ID"] = df_features["ORIGINAL_CONCEPT_ID"]
-            if "ORDINAL" in df_features.columns:
-                df_dashboard["ORDINAL"] = df_features["ORDINAL"]
-            if "IS_ORDINAL" in df_features.columns:
-                df_dashboard["IS_ORDINAL"] = df_features["IS_ORDINAL"]
-            
-            # Calculate median occurrence time for each concept (including ordinals)
-            if "data_patients" in parquet_data:
-                # Calculate for main concepts (1st occurrence)
-                median_first_occurrence_df = calculate_median_first_occurrence(parquet_data["data_patients"])
-                
-                # For ordinal concepts, calculate median for the specific ordinal
-                if "IS_ORDINAL" in df_dashboard.columns and df_dashboard["IS_ORDINAL"].any():
-                    ordinal_concepts_df = df_dashboard[df_dashboard["IS_ORDINAL"] == True].copy()
-                    if not ordinal_concepts_df.empty:
-                        # Ensure we have CONCEPT_ID in ordinal_concepts_df for the calculation
-                        if "CONCEPT_ID" not in ordinal_concepts_df.columns and "CONCEPT_ID" in df_features.columns:
-                            # Get CONCEPT_IDs from df_features for ordinal rows
-                            ordinal_indices = ordinal_concepts_df.index
-                            ordinal_concepts_df["CONCEPT_ID"] = df_features.loc[ordinal_indices, "CONCEPT_ID"].values
-                        
-                        ordinal_medians = calculate_ordinal_medians(
-                            parquet_data["data_patients"],
-                            ordinal_concepts_df
-                        )
-                        # Combine main and ordinal medians
-                        if not ordinal_medians.empty:
-                            # Ensure CONCEPT_ID types match before concatenating
-                            if "CONCEPT_ID" in median_first_occurrence_df.columns:
-                                median_first_occurrence_df["CONCEPT_ID"] = median_first_occurrence_df["CONCEPT_ID"].astype(str)
-                            if "CONCEPT_ID" in ordinal_medians.columns:
-                                ordinal_medians["CONCEPT_ID"] = ordinal_medians["CONCEPT_ID"].astype(str)
-                            median_first_occurrence_df = pd.concat([median_first_occurrence_df, ordinal_medians], ignore_index=True)
-                
-                # Ensure CONCEPT_ID and HERITAGE are in df_dashboard for merging
-                if "CONCEPT_ID" not in df_dashboard.columns:
-                    concept_ids = df_features.get("CONCEPT_ID", range(len(df_features))).tolist()
-                    df_dashboard["CONCEPT_ID"] = concept_ids
-                if "HERITAGE" not in df_dashboard.columns and "HERITAGE" in df_features.columns:
-                    df_dashboard["HERITAGE"] = df_features["HERITAGE"].values
-                
-                # Ensure CONCEPT_ID types match (convert to same type for merge)
-                if "CONCEPT_ID" in df_dashboard.columns and "CONCEPT_ID" in median_first_occurrence_df.columns:
-                    df_dashboard["CONCEPT_ID"] = df_dashboard["CONCEPT_ID"].astype(str)
-                    median_first_occurrence_df["CONCEPT_ID"] = median_first_occurrence_df["CONCEPT_ID"].astype(str)
-                
-                # Merge on both CONCEPT_ID and HERITAGE if both are available
-                if "HERITAGE" in df_dashboard.columns and "HERITAGE" in median_first_occurrence_df.columns:
-                    # Convert HERITAGE to string for consistent merging
-                    df_dashboard["HERITAGE"] = df_dashboard["HERITAGE"].astype(str)
-                    median_first_occurrence_df["HERITAGE"] = median_first_occurrence_df["HERITAGE"].astype(str)
-                    
-                    df_dashboard = df_dashboard.merge(
-                        median_first_occurrence_df,
-                        on=["CONCEPT_ID", "HERITAGE"],
-                        how="left",
-                        suffixes=("", "_median")
-                    )
-                    df_dashboard = _merge_median_column(df_dashboard)
-                else:
-                    df_dashboard = df_dashboard.merge(
-                        median_first_occurrence_df,
-                        on="CONCEPT_ID",
-                        how="left",
-                        suffixes=("", "_median")
-                    )
-                    df_dashboard = _merge_median_column(df_dashboard)
-                
-                # The merge should have worked, but let's verify ordinal concepts got their values
-                # Only use fallback if median is actually missing (not just checking isna, but also checking if it's the same as main)
-                
-                # For ordinal concepts with missing median (only if merge failed), use main concept value as fallback
-                if "IS_ORDINAL" in df_dashboard.columns and "ORIGINAL_CONCEPT_ID" in df_dashboard.columns:
-                    missing_ordinals = df_dashboard[
-                        (df_dashboard["IS_ORDINAL"] == True) & 
-                        (df_dashboard["MEDIAN_FIRST_OCCURRENCE"].isna())
-                    ]
-                    
-                    for idx in missing_ordinals.index:
-                        ordinal_row = df_dashboard.loc[idx]
-                        original_id = ordinal_row.get("ORIGINAL_CONCEPT_ID")
-                        heritage = ordinal_row.get("HERITAGE")
-                        
-                        # Find main concept row
-                        if "HERITAGE" in df_dashboard.columns and heritage is not None:
-                            main_row = df_dashboard[
-                                (df_dashboard["CONCEPT_ID"] == original_id) &
-                                (df_dashboard["HERITAGE"] == heritage) &
-                                (df_dashboard["IS_ORDINAL"] == False)
-                            ]
-                        else:
-                            main_row = df_dashboard[
-                                (df_dashboard["CONCEPT_ID"] == original_id) &
-                                (df_dashboard["IS_ORDINAL"] == False)
-                            ]
-                        
-                        # Only use fallback if median is actually missing (NaN)
-                        if not main_row.empty and not pd.isna(main_row.iloc[0].get("MEDIAN_FIRST_OCCURRENCE")):
-                            df_dashboard.loc[idx, "MEDIAN_FIRST_OCCURRENCE"] = main_row.iloc[0]["MEDIAN_FIRST_OCCURRENCE"]
-            else:
-                df_dashboard["MEDIAN_FIRST_OCCURRENCE"] = None
-            
+            feature_options = dict(occurrence_features=parquet_data.get("_occurrence_features"),
+                                   canonical_patients=parquet_data.get("_canonical_patients"))
+            calculate_rows = patient_feature_rows
+            if parquet_data.get("_memory_draft") and session_id:
+                from data.study_drafts import patient_feature_rows_snapshot
+                feature_options.update(previous=patient_feature_rows_snapshot(DATA_DIR, selected_study, session_id),
+                                       affected_keys=parquet_data.get("_working_affected_keys"),
+                                       source_signature=parquet_data.get("_original_source_signature"))
+                calculate_rows = incremental_patient_feature_rows
+            df_features = calculate_rows(parquet_data["data_patients"], parquet_data["data_initial"], df_features,
+                parquet_data.get("_occurrence_mode", "all"), **feature_options)
+            if session_id:
+                from data.study_drafts import remember_patient_feature_rows
+                df_features.attrs["_original_source_signature"] = parquet_data.get(
+                    "_original_source_signature", parquet_data.get("_source_signature"))
+                # The snapshot needs calculated scalars and rank membership, not
+                # the potentially millions of timestamps already in the source.
+                remember_patient_feature_rows(DATA_DIR, selected_study, session_id,
+                                              df_features.drop(columns=["TIME_TO_EVENT"], errors="ignore"))
+            required_cols = ["CONCEPT_NAME", "CONCEPT_ID", "ABSTRACTION_LEVEL", "HERITAGE",
+                             "TARGET_SUBJECT_PREVALENCE", "CONTROL_SUBJECT_PREVALENCE",
+                             "COMPARATOR_SUBJECT_PREVALENCE", "PREVALENCE_DIFFERENCE_RATIO",
+                             "CHI2Y", "CHI2Y_P_VALUE", "LOGITTEST", "LOGITTEST_P_VALUE", "OCCURRENCE",
+                             "ORDINAL", "IS_ORDINAL", "ORIGINAL_CONCEPT_ID", "MEDIAN_FIRST_OCCURRENCE", "MEDIAN_TIME_TO_EVENT"]
+            df_dashboard = df_features[[column for column in required_cols if column in df_features]].copy()
+
             # Get or initialize show state for this study
             if scoped_study_key not in dashboard_show_state:
                 dashboard_show_state[scoped_study_key] = {}
@@ -508,25 +423,19 @@ def register_data_loading_callbacks(
             # Add a "show" column based on stored state
             concept_ids = df_dashboard.get("CONCEPT_ID", range(len(df_dashboard))).tolist()
             df_dashboard["_concept_id"] = concept_ids
+            df_dashboard["_row_id"] = [row_identity(row, selected_study) for row in df_dashboard.to_dict("records")]
+            state_ids = df_dashboard["_row_id"].tolist()
             df_dashboard["_show"] = [
-                dashboard_show_state[scoped_study_key].get(cid, True) for cid in concept_ids
+                dashboard_show_state[scoped_study_key].get(cid, True) for cid in state_ids
             ]
             
             # Scale TARGET_SUBJECT_PREVALENCE to 0-100% (multiply by 100)
             if "TARGET_SUBJECT_PREVALENCE" in df_dashboard.columns:
                 df_dashboard["TARGET_SUBJECT_PREVALENCE_PCT"] = df_dashboard["TARGET_SUBJECT_PREVALENCE"] * 100
             
-            # Handle PREVALENCE_DIFFERENCE_RATIO: cap at 100 for values > 100 or NA/0 in control
+            # Cap large ratios without replacing unavailable estimates.
             if "PREVALENCE_DIFFERENCE_RATIO" in df_dashboard.columns:
-                # Replace inf, very large values, or NaN with 100
-                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = df_dashboard["PREVALENCE_DIFFERENCE_RATIO"].copy()
-                # Replace infinite or very large values with 100
-                df_dashboard.loc[
-                    (df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] > 100) | 
-                    (df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"].isna()) |
-                    (~np.isfinite(df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"])),
-                    "PREVALENCE_DIFFERENCE_RATIO_DISPLAY"
-                ] = 100
+                df_dashboard["PREVALENCE_DIFFERENCE_RATIO_DISPLAY"] = df_dashboard["PREVALENCE_DIFFERENCE_RATIO"].clip(upper=100)
             
             # Convert list columns to strings
             df_dashboard = convert_list_columns_to_strings(df_dashboard)
@@ -583,12 +492,12 @@ def register_data_loading_callbacks(
             # Update DataFrame with filtered results using _concept_id for matching
             concept_id_to_show = {}
             for row in dashboard_data_list:
-                concept_id = row.get("_concept_id")
+                concept_id = row.get("_row_id")
                 if concept_id is not None:
                     concept_id_to_show[concept_id] = row.get("_show", False)
             
             for idx in df_dashboard.index:
-                concept_id = df_dashboard.loc[idx, "_concept_id"]
+                concept_id = df_dashboard.loc[idx, "_row_id"]
                 if concept_id in concept_id_to_show:
                     df_dashboard.loc[idx, "_show"] = concept_id_to_show[concept_id]
             
@@ -596,9 +505,9 @@ def register_data_loading_callbacks(
             if scoped_study_key not in dashboard_show_state:
                 dashboard_show_state[scoped_study_key] = {}
             dashboard_show_state[scoped_study_key] = {
-                row["_concept_id"]: bool(row.get("_show", False))
+                row["_row_id"]: bool(row.get("_show", False))
                 for row in dashboard_data_list
-                if row.get("_concept_id") is not None
+                if row.get("_row_id") is not None
             }
             
             dashboard_data = dashboard_data_list
@@ -609,6 +518,7 @@ def register_data_loading_callbacks(
                     study_description=study_description,
                     concept_count=len(df_dashboard),
                     summary_mode=False,
+                    occurrence_mode=parquet_data.get("_occurrence_mode", "all"),
                 )
             )
         
@@ -617,8 +527,6 @@ def register_data_loading_callbacks(
         if parquet_data and "complementaryMappingTable" in parquet_data:
             mapping_df = parquet_data["complementaryMappingTable"].copy()
 
-        if "ABSTRACTION_LEVEL" in mapping_df.columns:
-            mapping_df = mapping_df.drop(columns=["ABSTRACTION_LEVEL"])
         mapping_df = convert_list_columns_to_strings(mapping_df)
 
         mapping_column_display_names = {
@@ -626,7 +534,8 @@ def register_data_loading_callbacks(
             "CONCEPT_NAME": "Source Concept Name",
             "NEW_CONCEPT_ID": "Mapped Concept ID",
             "NEW_CONCEPT_NAME": "Mapped Concept Name",
-            "TYPE": "Mapping Type"
+            "TYPE": "Mapping Type",
+            "ABSTRACTION_LEVEL": "Level",
         }
 
         if mapping_df.empty:
@@ -672,10 +581,20 @@ def register_data_loading_callbacks(
                 "cellEditor": "agCheckboxCellEditor",
                 "editable": True,
                 "sortable": True,
-                "filter": "agSetColumnFilter",
-                "filterParams": {"values": [True, False], "buttons": ["apply", "reset"]},
+                "cellDataType": False,
+                "filter": "agTextColumnFilter",
+                "filterValueGetter": {"function": "params.data && params.data._map ? 'true' : 'false'"},
+                "filterParams": {"caseSensitive": False, "buttons": ["apply", "reset"]},
                 "cellStyle": {"textAlign": "center"},
             },
+            {"field": "CONCEPT_ID", "headerName": "Concept ID", "width": 130,
+             "filter": "agTextColumnFilter", "sortable": True, "resizable": True},
+            {"field": "ABSTRACTION_LEVEL", "headerName": "Level", "width": 100,
+             "filter": "agNumberColumnFilter", "sortable": True, "resizable": True},
+            {"field": "OCCURRENCE", "headerName": "Occurrence", "width": 120,
+             "filter": "agTextColumnFilter", "sortable": True, "resizable": True,
+             "valueFormatter": {"function": "params.value == null ? 'All' : String(params.value)"},
+             "filterValueGetter": {"function": "params.data.OCCURRENCE == null ? 'All' : String(params.data.OCCURRENCE)"}},
             {
                 "field": "CONCEPT_NAME",
                 "headerName": "Concept Name",
@@ -695,8 +614,8 @@ def register_data_loading_callbacks(
                 "resizable": True,
             },
             {
-                "field": "MEDIAN_FIRST_OCCURRENCE",
-                "headerName": "Median First Occurrence (days)",
+                "field": "MEDIAN_TIME_TO_EVENT",
+                "headerName": "Median occurrence time (days)",
                 "flex": 2,
                 "minWidth": 210,
                 "filter": "agNumberColumnFilter",
@@ -735,8 +654,10 @@ def register_data_loading_callbacks(
                 "cellEditor": "agCheckboxCellEditor",
                 "editable": True,
                 "sortable": True,
-                "filter": "agSetColumnFilter",
-                "filterParams": {"values": [True, False], "buttons": ["apply", "reset"]},
+                "cellDataType": False,
+                "filter": "agTextColumnFilter",
+                "filterValueGetter": {"function": "params.data && params.data._map ? 'true' : 'false'"},
+                "filterParams": {"caseSensitive": False, "buttons": ["apply", "reset"]},
                 "cellStyle": {"textAlign": "center"},
             },
             {
@@ -753,7 +674,9 @@ def register_data_loading_callbacks(
                 "field": "NEW_CONCEPT_ID",
                 "headerName": "Merged Concept ID",
                 "minWidth": 140,
-                "filter": "agNumberColumnFilter",
+                "filter": "agTextColumnFilter",
+                "cellDataType": False,
+                "cellEditor": "agTextCellEditor",
                 "sortable": True,
                 "editable": True,
                 "resizable": True,
@@ -764,9 +687,11 @@ def register_data_loading_callbacks(
                 "minWidth": 180,
                 "filter": "agTextColumnFilter",
                 "sortable": True,
-                "editable": True,
+                "editable": False,
                 "resizable": True,
             },
+            {"field": "ABSTRACTION_LEVEL", "headerName": "Level", "minWidth": 100,
+             "filter": "agNumberColumnFilter", "sortable": True, "resizable": True},
             {
                 "field": "SOURCE_CONCEPT_NAMES",
                 "headerName": "Source Concepts",
@@ -839,14 +764,14 @@ def register_data_loading_callbacks(
                         value="manual",
                         children=[
                             dcc.Tab(
-                                label="Manual Merge",
+                                label="Candidates",
                                 value="manual",
                                 children=[
                                     html.Div(
                                         [
-                                            html.H4("Create Mapping", style={"marginBottom": "8px", "color": "#35506b", "fontSize": "18px"}),
+                                            html.H4("Mapping candidates", style={"marginBottom": "8px", "color": "#35506b", "fontSize": "18px"}),
                                             html.P(
-                                                "Select two or more concepts in the Map column, then create a merged concept.",
+                                                "Select at least two concepts from the same domain and level. R applies the merge to every comparison and occurrence in a private draft; the source study stays unchanged.",
                                                 style={"color": "#666", "fontSize": "13px", "marginBottom": "10px"},
                                             ),
                                             AgGrid(
@@ -935,6 +860,7 @@ def register_data_loading_callbacks(
                                                                         options=[],
                                                                         value=None,
                                                                         clearable=False,
+                                                                        disabled=True,
                                                                     ),
                                                                 ],
                                                                 style={"flex": "1 1 220px"},
@@ -962,7 +888,7 @@ def register_data_loading_callbacks(
                                             html.Hr(style={"margin": "14px 0"}),
                                             html.H5("Save Study State", style={"marginBottom": "8px", "color": "#2c3e50", "fontSize": "15px"}),
                                             html.P(
-                                                "Create a copy of this patient-level study with current in-memory mappings applied.",
+                                                "Save the complete private study draft, including every comparison and occurrence view, to a new folder. The source is never overwritten.",
                                                 style={"color": "#666", "fontSize": "13px", "marginBottom": "8px"},
                                             ),
                                             html.Div(
@@ -983,6 +909,8 @@ def register_data_loading_callbacks(
                                                         "Browse...",
                                                         id="browse-save-study-path-btn",
                                                         n_clicks=0,
+                                                        disabled=True,
+                                                        title="Enter a new folder path; native folder dialogs are disabled.",
                                                         style={
                                                             "padding": "8px 12px",
                                                             "backgroundColor": "#6c757d",
@@ -1337,6 +1265,7 @@ def register_data_loading_callbacks(
             ], style={"display": "flex", "flexWrap": "wrap", "marginBottom": "20px", "padding": "10px", 
                       "backgroundColor": "#f8f9fa", "borderRadius": "8px"}),
             
+            dcc.Store(id="overlap-selection-store", data=None),
             # Plot container
             html.Div(id="overlap-plot-container", style={"marginTop": "10px"})
         ], style={"padding": "20px"})
@@ -1361,17 +1290,33 @@ def register_data_loading_callbacks(
             dcc.Tab(label="Mappings", value="mappings", children=[mapping_table_content])
         )
     
-        tabs_content.append(
-            dcc.Tab(label="Help", value="help", children=[build_help_tab_content()])
-        )
+        tabs_content.append(_decision_log_tab(parquet_data))
+        tabs_content.append(dcc.Tab(label="Help", value="help", children=[build_help_tab_content()]))
         
         
         # Return (loading message is handled by running parameter)
         # Include a timestamp trigger to initiate clustering after data load
         import time
-        clustering_trigger = time.time() if 'dashboard_data' in locals() and dashboard_data else None
-        return (html.Div([
+        if 'dashboard_data' in locals() and dashboard_data:
+            for row in dashboard_data:
+                row["_study_key"] = selected_study
+        clustering_trigger = ({"study": selected_study, "timestamp": time.time()}
+                              if 'dashboard_data' in locals() and dashboard_data else None)
+        return _study_load_result(selected_study, html.Div([
             dcc.Tabs(id="main-tabs", value="dashboard", children=tabs_content)
         ]), dashboard_data if 'dashboard_data' in locals() else None, clustering_trigger, data_mode)
+
+    @app.callback(
+        [Output("table-container", "children"), Output("dashboard-data-store", "data"),
+         Output("clustering-trigger-store", "data"), Output("data-mode-store", "data")],
+        [Input("study-load-result", "data"), Input("selected-study-store", "data")],
+    )
+    def commit_study_data(result, selected_study):
+        """Publish all branch data together, discarding out-of-order background responses."""
+        if not selected_study:
+            return html.Div([build_welcome_content()]), None, None, None
+        if not isinstance(result, dict) or result.get("study") != selected_study:
+            return no_update, no_update, no_update, no_update
+        return result["table"], result["dashboard"], result["trigger"], result["mode"]
     
     

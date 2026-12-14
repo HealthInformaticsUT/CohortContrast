@@ -265,9 +265,10 @@ installPythonDeps <- function(upgrade = FALSE, quiet = FALSE, user = NULL) {
 
 #' Check Python Dependencies
 #'
-#' Checks if all required Python packages are installed.
+#' Checks if all required Python packages are installed at compatible versions.
 #'
 #' @return A data frame with package names and their installation status.
+#'   \code{installed} is FALSE when Plotly or Kaleido is below its required minimum.
 #'
 #' @examples
 #' \donttest{
@@ -288,6 +289,7 @@ checkPythonDeps <- function() {
     "pandas",
     "numpy",
     "plotly",
+    "kaleido",
     "scipy",
     "sklearn",
     "sklearn_extra",
@@ -300,6 +302,19 @@ checkPythonDeps <- function() {
     reticulate::py_module_available(pkg) || reticulate::py_module_available(pkg_check)
   })
 
+  # Kaleido 1 requires Plotly >= 6.1.1. An importable older installation is
+  # insufficient for PNG export, even though interactive HTML still works.
+  minimum_versions <- c(plotly = "6.1.1", kaleido = "1.0.0")
+  for (pkg in names(minimum_versions)) {
+    if (!isTRUE(status[[pkg]])) next
+    status[[pkg]] <- tryCatch({
+      version <- reticulate::py_eval(sprintf(
+        "__import__('importlib.metadata', fromlist=['version']).version('%s')", pkg
+      ), convert = TRUE)
+      utils::compareVersion(version, minimum_versions[[pkg]]) >= 0
+    }, error = function(e) FALSE)
+  }
+
   result <- data.frame(
     package = required_packages,
     installed = status,
@@ -308,11 +323,17 @@ checkPythonDeps <- function() {
 
   missing <- result[!result$installed, "package"]
   if (length(missing) > 0) {
-    message("Missing packages: ", paste(missing, collapse = ", "))
-    message("Run installPythonDeps() to install missing packages.")
+    missing_labels <- vapply(missing, function(pkg) {
+      if (pkg %in% names(minimum_versions)) {
+        paste0(pkg, " (requires >= ", minimum_versions[[pkg]], ")")
+      } else pkg
+    }, character(1))
+    message("Missing or incompatible packages: ", paste(missing_labels, collapse = ", "))
+    message("Run installPythonDeps() to install compatible packages.")
   } else {
     message("All required Python packages are installed.")
   }
+  message("PNG export also requires Chrome or Chromium; installPythonDeps() does not install a browser.")
 
   return(result)
 }
@@ -541,6 +562,13 @@ runCohortContrastViewer <- function(dataDir = NULL,
   env_vars$CONTRAST_VIEWER_MODE <- mode
   env_vars$CONTRAST_VIEWER_ALLOW_EXPORTS <- if (isTRUE(allowExports)) "1" else "0"
   env_vars$CONTRAST_VIEWER_DEBUG <- if (identical(mode, "debug")) "1" else "0"
+  # Draft mappings must use this R session's exact package and libraries.
+  env_vars$CONTRAST_VIEWER_RSCRIPT <- normalizePath(file.path(R.home("bin"),
+    if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript"), mustWork = TRUE)
+  env_vars$CONTRAST_VIEWER_R_PACKAGE_DIR <- normalizePath(
+    getNamespaceInfo(asNamespace("CohortContrast"), "path"), mustWork = TRUE)
+  env_vars$CONTRAST_VIEWER_R_LIBRARIES <- as.character(jsonlite::toJSON(
+    as.list(.libPaths()), auto_unbox = TRUE))
 
   if (identical(mode, "server") || identical(mode, "debug")) {
     if (is.null(logFile) || !nzchar(trimws(logFile))) {
@@ -713,36 +741,81 @@ stopCohortContrastViewer <- function() {
 #'
 #' Generates aggregated summary data from patient-level parquet files,
 #' removing all individual patient information. This creates a "summary mode"
-#' dataset that can be shared without privacy concerns.
+#' dataset without patient identifiers. Review the selected disclosure settings
+#' before sharing the output.
+#'
+#' Named-comparison studies export complete all-record and applicable numbered
+#' occurrence analyses (1 to 10) in separate folders, retaining every comparator.
+#' Numbering uses distinct finite recorded relative times per patient/concept key.
+#' Patients without the selected occurrence remain in the cohort denominator. The selected
+#' analysis is also exposed at the root for older readers. Both views can be read
+#' and switched without patient records using [readSummary()] and [setOccurrenceMode()].
+#' Exporting several views requires more computation and disk space than one view.
 #'
 #' The function pre-computes:
-#' - Concept-level time distribution statistics (for violin/box plots)
+#' - Concept-level timing for all occurrences and for the first record per patient
 #' - Age and gender statistics per concept
 #' - Ordinal concept summaries (1st, 2nd, 3rd occurrences)
 #' - Clustering results for k=2,3,4,5 clusters
 #' - Cluster overlap and differentiation metrics
+#' - Occurrence-count, patient-burden and pair-timing tables for external analysis
 #'
-#' @param studyPath Path to directory containing patient-level parquet files
-#'   (data_patients.parquet, data_features.parquet, etc.)
-#' @param outputPath Path for output summary files. Default is studyPath + "_summary"
+#' @param studyPath A patient-level `CohortContrastObject` or the path to a directory
+#'   containing patient-level parquet files (data_patients.parquet,
+#'   data_features.parquet, etc.). Objects are saved privately to a temporary
+#'   study folder, which is removed when this function finishes or fails.
+#' @param outputPath Summary output folder, separate from studyPath. Default is
+#'   studyPath + "_summary" for path input. Required for object input. Use an empty
+#'   folder for a new export. Unrelated CSVs already in an output folder are
+#'   rejected rather than deleted. Folders containing patient-level study files
+#'   are rejected to keep aggregate exports separate from patient data.
 #' @param clusterKValues Vector of k values to pre-compute clustering for.
 #'   Default is c(2, 3, 4, 5).
 #' @param conceptLimit Maximum number of concepts to use for clustering.
 #'   Default is 60.
 #' @param minCellCount Minimum patient count for small cell suppression (privacy).
-#'   Counts between 1 and (minCellCount-1) are rounded up to minCellCount.
-#'   Default is 0 (disabled). Set to e.g. 5 to apply suppression.
+#'   Existing viewer tables round counts between 1 and (minCellCount-1) up to
+#'   minCellCount. New occurrence and burden tables merge adjacent bands instead.
+#'   Pair timing and numbered-occurrence timing always require at least
+#'   max(minCellCount, 5) actual patients. Unsupported pair counts are missing;
+#'   pairs with insufficient support are omitted. Pair medians and correlations
+#'   require at least 20 patients. Counts are never raised to meet these rules.
+#'   Default is 0, disabling legacy suppression while retaining these timing
+#'   requirements. Set to e.g. 5 to apply suppression to the other tables.
 #' @param maxParallelJobs Maximum number of parallel clustering jobs.
 #'   Default is 1 (sequential) to avoid out-of-memory errors on servers.
 #'   Set to 2-4 on machines with ample RAM for faster execution.
 #' @param minibatchKMeansCutoffPatients If target patient count is greater than
 #'   this value, clustering uses MiniBatchKMeans instead of KMedoids.
 #'   Default is 50000.
+#' @param generatorTables Include the additional aggregate tables. Default is TRUE.
+#'   Cluster solutions with a cluster smaller than max(minCellCount, 20) are skipped.
+#'   FALSE omits these additional tables and retains the earlier clustering
+#'   rules. First-occurrence timing and export status are always generated.
+#' @param overlapConceptLimit Maximum number of full clinical rows included in
+#'   overlap pair calculations, independently of `conceptLimit`. A positive whole
+#'   number or `Inf` for no limit. Default is 500. With automatic occurrence
+#'   selection, main rows take priority within this limit. With explicit
+#'   `overlapOccurrences`, insufficient capacity raises an error and preserves
+#'   the previous complete export.
+#' @param overlapOccurrences Numbered occurrence rows to include in overlap pairs
+#'   in the all-record analysis, in addition to every retained main row. `NULL`
+#'   keeps automatic selection with main rows first; `integer(0)` explicitly
+#'   selects main rows only. Otherwise provide whole numbers from 1 to 10;
+#'   duplicates are removed and ranks sorted. Numbered analysis views retain
+#'   only their own selected occurrence. Larger selections require more memory
+#'   and computation because the number of pairs grows quadratically.
 #'
 #' @return A list with:
 #'   \item{outputPath}{Path to the generated summary directory.}
 #'   \item{files}{Named list of generated file paths}
 #'   \item{metadata}{Study metadata including demographics and clustering info}
+#'   \item{status}{Export state (complete or partial) and a compact table of
+#'     written, skipped and failed outputs with reasons.}
+#'   \item{comparisons}{For a named-comparison study, exports for each saved
+#'     comparison. All named views are exported, with the active view also
+#'     materialized at the root for older readers.}
+#'   \item{activeComparison}{The active named view, when exporting a comparison study.}
 #'
 #' @examples
 #' \donttest{
@@ -765,6 +838,7 @@ stopCohortContrastViewer <- function() {
 #' }
 #' }
 #'
+#' @md
 #' @export
 precomputeSummary <- function(studyPath,
                               outputPath = NULL,
@@ -772,24 +846,124 @@ precomputeSummary <- function(studyPath,
                               conceptLimit = 60,
                               minCellCount = 0,
                               maxParallelJobs = 1,
-                              minibatchKMeansCutoffPatients = 50000) {
-  assertPackagesAvailable("reticulate", "summary precomputation")
+                              minibatchKMeansCutoffPatients = 50000,
+                              generatorTables = TRUE,
+                              overlapConceptLimit = 500,
+                              overlapOccurrences = NULL) {
+  overlapOptions <- normalizeSummaryOverlapOptions(overlapConceptLimit, overlapOccurrences)
+  options <- list(clusterKValues = clusterKValues, conceptLimit = conceptLimit,
+    minCellCount = minCellCount, maxParallelJobs = maxParallelJobs,
+    minibatchKMeansCutoffPatients = minibatchKMeansCutoffPatients, generatorTables = generatorTables,
+    overlapConceptLimit = overlapOptions$overlapConceptLimit,
+    overlapOccurrences = overlapOptions$overlapOccurrences)
+  if (!is.logical(generatorTables) || length(generatorTables) != 1L || is.na(generatorTables)) {
+    stop("generatorTables must be TRUE or FALSE")
+  }
+  comparisonInput <- hasComparisonStudy(studyPath) || (is.list(studyPath) && is.list(studyPath$comparisonSource))
+  if (is.character(studyPath) && length(studyPath) == 1L && dir.exists(studyPath)) {
+    manifest <- readComparisonManifest(studyPath)
+    if (!is.null(manifest)) {
+      if (manifest$mode != "patient") stop("Summary precomputation requires patient-level input.", call. = FALSE)
+      sourcePath <- normalizePath(studyPath, winslash = "/", mustWork = TRUE)
+      if (is.null(outputPath)) outputPath <- paste0(sourcePath, "_summary")
+      validateStudyFolderPath(outputPath, "outputPath")
+      if (identical(normalizePath(outputPath, winslash = "/", mustWork = FALSE), sourcePath)) {
+        stop("`outputPath` must be separate from the patient-level study folder.", call. = FALSE)
+      }
+      studyPath <- readComparisonStudyFolder(sourcePath)
+      comparisonInput <- TRUE
+    }
+  }
+  if (comparisonInput) {
+    if (is.null(outputPath)) stop("`outputPath` is required when `studyPath` is a CohortContrastObject.", call. = FALSE)
+    return(precomputeComparisonSummary(studyPath, outputPath, options))
+  }
+  do.call(precomputeSummaryLegacy, c(list(studyPath = studyPath, outputPath = outputPath), options))
+}
 
-  # Check Python configuration
+normalizeSummaryOverlapOptions <- function(overlapConceptLimit, overlapOccurrences) {
+  numericVector <- function(value) is.numeric(value) && !is.complex(value) && is.null(dim(value))
+  if (!numericVector(overlapConceptLimit) || length(overlapConceptLimit) != 1L ||
+      is.na(overlapConceptLimit) || overlapConceptLimit <= 0 ||
+      (is.finite(overlapConceptLimit) && overlapConceptLimit != trunc(overlapConceptLimit))) {
+    stop("overlapConceptLimit must be a positive whole number or Inf.", call. = FALSE)
+  }
+  if (!is.null(overlapOccurrences)) {
+    if (!numericVector(overlapOccurrences) || any(!is.finite(overlapOccurrences)) ||
+        any(overlapOccurrences != trunc(overlapOccurrences)) ||
+        any(overlapOccurrences < 1 | overlapOccurrences > 10)) {
+      stop("overlapOccurrences must be NULL, integer(0), or whole numbers from 1 to 10.", call. = FALSE)
+    }
+    overlapOccurrences <- sort(unique(as.integer(overlapOccurrences)))
+  }
+  list(overlapConceptLimit = unname(as.numeric(overlapConceptLimit)),
+       overlapOccurrences = overlapOccurrences)
+}
+
+precomputeSummaryLegacy <- function(studyPath,
+                              outputPath = NULL,
+                              clusterKValues = c(2, 3, 4, 5),
+                              conceptLimit = 60,
+                              minCellCount = 0,
+                              maxParallelJobs = 1,
+                              minibatchKMeansCutoffPatients = 50000,
+                              generatorTables = TRUE,
+                              preserveTargetPopulation = FALSE,
+                              occurrenceMode = "all",
+                              timeOriginDays = NULL,
+                              overlapConceptLimit = 500,
+                              overlapOccurrences = NULL) {
+  overlapOptions <- normalizeSummaryOverlapOptions(overlapConceptLimit, overlapOccurrences)
+  occurrenceMode <- normalizeOccurrenceMode(occurrenceMode)
+  if (!is.null(timeOriginDays)) timeOriginDays <- validateTimeOriginDays(timeOriginDays)
+  if (!is.logical(generatorTables) || length(generatorTables) != 1L || is.na(generatorTables)) {
+    stop("generatorTables must be TRUE or FALSE")
+  }
+  if (!is.numeric(minibatchKMeansCutoffPatients) || length(minibatchKMeansCutoffPatients) != 1 || is.na(minibatchKMeansCutoffPatients) || minibatchKMeansCutoffPatients < 1000) {
+    stop("minibatchKMeansCutoffPatients must be a single numeric value >= 1000")
+  }
+
+  objectInput <- is.list(studyPath)
+  if (objectInput) {
+    validatePatientStudyObject(studyPath)
+    if (is.null(outputPath)) {
+      stop("`outputPath` is required when `studyPath` is a CohortContrastObject.", call. = FALSE)
+    }
+  } else {
+    validateStudyFolderPath(studyPath, "studyPath")
+    studyPath <- normalizePath(path.expand(studyPath), mustWork = TRUE)
+    if (!file.exists(file.path(studyPath, "data_patients.parquet"))) {
+      stop("data_patients.parquet not found in: ", studyPath)
+    }
+  }
+
+  if (!is.null(outputPath)) {
+    validateStudyFolderPath(outputPath, "outputPath")
+    outputPath <- normalizePath(path.expand(outputPath), mustWork = FALSE)
+    if (file.exists(outputPath) && !dir.exists(outputPath)) {
+      stop("`outputPath` is an existing file: ", outputPath, call. = FALSE)
+    }
+    if (!objectInput && identical(outputPath, studyPath)) {
+      stop("`outputPath` must be separate from the patient-level study folder.", call. = FALSE)
+    }
+  }
+  summaryDestination <- if (is.null(outputPath)) paste0(studyPath, "_summary") else outputPath
+  patientFiles <- c("data_patients.parquet", "data_initial.parquet", "data_person.parquet")
+  if (any(file.exists(file.path(summaryDestination, patientFiles)))) {
+    stop("`outputPath` contains patient-level study files. Choose a separate summary folder: ",
+         summaryDestination, call. = FALSE)
+  }
+
+  if (objectInput) {
+    temporaryStudy <- tempfile("cohortcontrast-summary-input-")
+    on.exit(unlink(temporaryStudy, recursive = TRUE, force = TRUE), add = TRUE)
+    studyPath <- saveCohortContrastStudy(studyPath, temporaryStudy)
+  }
+
+  assertPackagesAvailable("reticulate", "summary precomputation")
   if (!.ccv_env$python_configured) {
     message("Python not configured. Running configurePython() first...")
     configurePython()
-  }
-
-  # Validate study path
-  studyPath <- normalizePath(studyPath, mustWork = TRUE)
-
-  if (!file.exists(file.path(studyPath, "data_patients.parquet"))) {
-    stop("data_patients.parquet not found in: ", studyPath)
-  }
-
-  if (!is.numeric(minibatchKMeansCutoffPatients) || length(minibatchKMeansCutoffPatients) != 1 || is.na(minibatchKMeansCutoffPatients) || minibatchKMeansCutoffPatients < 1000) {
-    stop("minibatchKMeansCutoffPatients must be a single numeric value >= 1000")
   }
 
   # Get Python directory
@@ -801,21 +975,33 @@ precomputeSummary <- function(studyPath,
   # Create the Python script call
   # Handle conceptLimit = Inf (use None in Python to mean "all concepts")
   concept_limit_py <- if (is.infinite(conceptLimit)) "None" else as.character(as.integer(conceptLimit))
+  overlap_limit_py <- if (is.infinite(overlapOptions$overlapConceptLimit)) "None" else {
+    sprintf("%.0f", overlapOptions$overlapConceptLimit)
+  }
+  overlap_occurrences_py <- if (is.null(overlapOptions$overlapOccurrences)) "None" else {
+    as.character(jsonlite::toJSON(overlapOptions$overlapOccurrences, auto_unbox = FALSE))
+  }
 
   script_code <- sprintf('
 import sys
-sys.path.insert(0, "%s")
+sys.path.insert(0, %s)
 from precompute.summarize import precompute_study_summary
 import json
 
 result = precompute_study_summary(
-    study_path="%s",
+    study_path=%s,
     output_path=%s,
     cluster_k_values=%s,
     concept_limit=%s,
     min_cell_count=%d,
     max_parallel_jobs=%d,
-    minibatch_kmeans_cutoff_patients=%d
+    minibatch_kmeans_cutoff_patients=%d,
+    generator_tables=%s,
+    preserve_target_population=%s,
+    occurrence_mode=%s,
+    time_origin_days=%s,
+    overlap_concept_limit=%s,
+    overlap_occurrences=%s
 )
 
 # Print result as JSON for R to parse
@@ -823,14 +1009,20 @@ print("__RESULT_START__")
 print(json.dumps(result, default=str))
 print("__RESULT_END__")
 ',
-    python_dir,
-    studyPath,
-    if (is.null(outputPath)) "None" else sprintf('"%s"', outputPath),
+    jsonlite::toJSON(python_dir, auto_unbox = TRUE),
+    jsonlite::toJSON(studyPath, auto_unbox = TRUE),
+    if (is.null(outputPath)) "None" else jsonlite::toJSON(outputPath, auto_unbox = TRUE),
     paste0("[", paste(clusterKValues, collapse = ", "), "]"),
     concept_limit_py,
     as.integer(minCellCount),
     as.integer(maxParallelJobs),
-    as.integer(minibatchKMeansCutoffPatients)
+    as.integer(minibatchKMeansCutoffPatients),
+    if (generatorTables) "True" else "False",
+    if (preserveTargetPopulation) "True" else "False",
+    jsonlite::toJSON(occurrenceMode, auto_unbox = TRUE),
+    if (is.null(timeOriginDays)) "None" else as.character(timeOriginDays),
+    overlap_limit_py,
+    overlap_occurrences_py
   )
 
   message("Pre-computing summary data for: ", studyPath)
@@ -862,7 +1054,8 @@ print("__RESULT_END__")
     } else {
       # Print all output if parsing fails
       cat(paste(output, collapse = "\n"), "\n")
-      stop("Failed to parse Python output")
+      detail <- if (length(output)) paste0(": ", utils::tail(output, 1L)) else ""
+      stop("Failed to parse Python output", detail)
     }
   }, error = function(e) {
     stop("Pre-computation failed: ", e$message)
@@ -875,7 +1068,11 @@ print("__RESULT_END__")
     result$output_path <- NULL
   }
 
-  message("\nSummary generation complete!")
+  if (identical(result$status$state, "partial")) {
+    message("\nSummary generated with missing outputs. See result$status$outputs.")
+  } else {
+    message("\nSummary generation complete!")
+  }
   outputDir <- result$outputPath
   message("Output directory: ", outputDir)
   message("Files generated: ", length(result$files))
@@ -904,6 +1101,17 @@ print("__RESULT_END__")
 #' @export
 checkDataMode <- function(dataDir) {
   dataDir <- normalizePath(dataDir, mustWork = TRUE)
+  manifest <- readComparisonManifest(dataDir)
+  if (!is.null(manifest)) {
+    if (!length(manifest$comparisons)) {
+      return(list(mode = manifest$mode, has_clustering = FALSE, clusterKValues = integer(),
+                  demographics = NULL, metadata = NULL, comparisons = character(), activeComparison = NULL))
+    }
+    result <- checkDataMode(comparisonDiskFolder(dataDir, manifest$active_comparison))
+    result$comparisons <- vapply(manifest$comparisons, function(entry) entry$name, character(1))
+    result$activeComparison <- manifest$active_comparison
+    return(result)
+  }
 
   # Check for summary mode indicators
   has_metadata <- file.exists(file.path(dataDir, "metadata.json"))

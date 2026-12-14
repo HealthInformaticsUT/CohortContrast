@@ -59,9 +59,10 @@ calculateDataFeatures <-
         dplyr::ungroup()
     }
     data$data_features <- data_features
+    data$data_features$OCCURRENCE <- rep(NA_integer_, nrow(data_features))
 
     filtered_keys <- data_features %>%
-      dplyr::select(.data$ABSTRACTION_LEVEL, .data$CONCEPT_ID, .data$HERITAGE) %>%
+      dplyr::select("ABSTRACTION_LEVEL", "CONCEPT_ID", "HERITAGE") %>%
       dplyr::distinct()
 
     data$data_patients <- data$data_patients %>%
@@ -97,14 +98,14 @@ handleMapping <- function(data, complementaryMappingTable, abstractionLevel = -1
                      by = "CONCEPT_ID", relationship = "many-to-many") %>%
     dplyr:: mutate(CONCEPT_ID = dplyr::if_else(is.na(.data$NEW_CONCEPT_ID), .data$CONCEPT_ID, .data$NEW_CONCEPT_ID)) %>%
     dplyr:: mutate(CONCEPT_NAME = dplyr::if_else(is.na(.data$NEW_CONCEPT_NAME), .data$CONCEPT_NAME.x, .data$NEW_CONCEPT_NAME)) %>%
-  dplyr::select(COHORT_DEFINITION_ID = .data$COHORT_DEFINITION_ID,
-                PERSON_ID = .data$PERSON_ID,
-                CONCEPT_ID = .data$CONCEPT_ID,
-                CONCEPT_NAME = .data$CONCEPT_NAME,
-                PREVALENCE = .data$PREVALENCE,
-                HERITAGE = .data$HERITAGE,
-                TIME_TO_EVENT = .data$TIME_TO_EVENT,
-                ABSTRACTION_LEVEL = .data$ABSTRACTION_LEVEL.x)
+  dplyr::select(COHORT_DEFINITION_ID = "COHORT_DEFINITION_ID",
+                PERSON_ID = "PERSON_ID",
+                CONCEPT_ID = "CONCEPT_ID",
+                CONCEPT_NAME = "CONCEPT_NAME",
+                PREVALENCE = "PREVALENCE",
+                HERITAGE = "HERITAGE",
+                TIME_TO_EVENT = "TIME_TO_EVENT",
+                ABSTRACTION_LEVEL = "ABSTRACTION_LEVEL.x")
 
   # Step 3: Summarize data_patients to aggregate PREVALENCE
   final_data <- data_patients %>%
@@ -125,11 +126,11 @@ handleMapping <- function(data, complementaryMappingTable, abstractionLevel = -1
     dplyr::group_by(.data$CONCEPT_ID) %>%
     dplyr::filter(.data$Summed_Prevalence == max(.data$Summed_Prevalence)) %>%
     dplyr::slice(1) %>%  # In case of tie, take the first occurrence
-    dplyr::select(.data$CONCEPT_ID, .data$HERITAGE)
+    dplyr::select("CONCEPT_ID", "HERITAGE")
 
   # Merge the most prevalent heritage back to the original dataframe and sum the PREVALENCE
   result <- final_data %>%
-    dplyr::select(-.data$HERITAGE) %>%
+    dplyr::select(-"HERITAGE") %>%
     dplyr::left_join(most_prevalent_heritage, by = "CONCEPT_ID") %>%
     dplyr::group_by(.data$COHORT_DEFINITION_ID,
                     .data$PERSON_ID,
@@ -141,7 +142,6 @@ handleMapping <- function(data, complementaryMappingTable, abstractionLevel = -1
                      .groups = 'drop') %>% as.data.frame()
   # Add abstraction level identifier
   result$ABSTRACTION_LEVEL = abstractionLevel
-  result$PERSON_ID = as.integer(result$PERSON_ID)
   return(result)
 }
 
@@ -195,16 +195,6 @@ handleFeatureSelection <-
     if (n_features_left == 0) {
       printCustomMessage("Running analysis END!")
       printCustomMessage("No features left. Perhaps use more lenient filters!")
-      ################################################################################
-      #
-      # Save
-      #
-      ################################################################################
-
-      if (createOutputFiles){
-        createPathToResults(pathToResults = pathToResults)
-        saveResult(data, pathToResults)
-      }
       warning("No features left. Perhaps use more lenient filters! Exiting ...")
       return(data)
     }
@@ -216,7 +206,7 @@ handleFeatureSelection <-
       n_features_left = nrow(features)
       printCustomMessage(
         paste(
-          "After filtering for prevalence cutoff of ",
+          "After filtering for enrichment ratio above ",
           prevalenceCutOff,
           ", there are ",
           n_features_left,

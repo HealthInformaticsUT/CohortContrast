@@ -2,23 +2,40 @@
 
 from pathlib import Path
 from typing import Dict, Optional
+import hashlib
+import json
 
 import pandas as pd
-from dash import Input, Output, dash_table, dcc, html
+from dash import ALL, Input, Output, State, callback_context, dash_table, dcc, html, no_update
 
-from callbacks.common import load_study_parquet_data
+from callbacks.common import load_study_parquet_data, clustering_for_study
+from callbacks.demographics_progression import prepare_ordinal_progression_context
+from data.occurrences import normalize_occurrence
 from callbacks.demographics_helpers import (
     _build_cluster_demographics_rows,
-    _build_cluster_view_options,
     _build_demographic_kpi_cards,
     _build_demographics_concept_rows,
     _build_ordinal_dropdown_options,
     _create_demographics_message_figure,
     _create_ordinal_demographics_figures,
     _create_summary_age_histogram_figure,
+    _demographics_threshold_state,
+    _get_concept_source_dataframe,
     _prepare_demographics_context,
 )
 from utils.helpers import is_exports_enabled
+
+
+_CURRENT_STATE_ID = {"type": "demographics-current-state", "index": "controls"}
+_RENDER_SCOPE_ID = {"type": "demographics-render-scope", "index": "view"}
+
+
+def _demographics_render_scope(study, clustering, mode):
+    try:
+        model = json.dumps(clustering, sort_keys=True, default=str, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return [study, mode, None]
+    return [study, mode, hashlib.sha256(model.encode()).hexdigest()]
 
 
 def register_demographics_callbacks(
@@ -37,19 +54,60 @@ def register_demographics_callbacks(
     if not exports_enabled:
         graph_config["modeBarButtonsToRemove"] = ["toImage"]
 
+    app.clientside_callback(
+        """function(states, study, session) {
+            const unchanged = window.dash_clientside.no_update;
+            if (!states || states.length !== 1 || !study || !session) return unchanged;
+            const state = states[0];
+            if (!state || state.session_id !== session || !state.rendered ||
+                !state.rendered.scope || state.rendered.scope[0] !== study) return unchanged;
+            return state;
+        }""",
+        Output("demographics-preferences-store", "data"),
+        Input({"type": "demographics-current-state", "index": ALL}, "data"),
+        [State("selected-study-store", "data"), State("session-id-store", "data")],
+    )
+
+    def progression_context(selected_study, parquet_data):
+        all_data = None
+        if (normalize_occurrence(parquet_data.get("_occurrence_mode", "all")) != "all"
+                and parquet_data.get("_mode") == "summary"):
+            base = str(selected_study).split("/")[0]
+            all_key = f"{base}/occurrences/all"
+            comparison = parquet_data.get("_comparison")
+            if comparison is not None:
+                all_key += f"/comparisons/{comparison}"
+            all_data = load_study_parquet_data(all_key, DATA_DIR, cache, loaded_parquet_data)
+        return prepare_ordinal_progression_context(parquet_data, all_data=all_data)
+
     @app.callback(
         Output("demographics-plot-container", "children"),
-        [Input("selected-study-store", "data"),
-         Input("clustering-results-store", "data"),
-         Input("data-mode-store", "data")],
+        inputs={"selected_study": Input("selected-study-store", "data"),
+                "clustering_results": Input("clustering-results-store", "data"),
+                "_data_mode": Input("data-mode-store", "data"),
+                "preferences": State("demographics-preferences-store", "data"),
+                "session_id": State("session-id-store", "data"),
+                "active_tab": Input("main-tabs", "value"),
+                "render_scopes": State({"type": "demographics-render-scope", "index": ALL}, "data")},
         prevent_initial_call=True
     )
     def update_demographics_plot(
         selected_study: Optional[str],
         clustering_results: Optional[Dict],
-        _data_mode: Optional[str]
+        _data_mode: Optional[str],
+        preferences=None,
+        session_id=None,
+        active_tab=None,
+        render_scopes=None,
     ):
         """Build the demographics tab for summary and patient data modes."""
+        if active_tab is not None and active_tab != "demographics":
+            return no_update
+        render_scope = _demographics_render_scope(selected_study, clustering_results, _data_mode)
+        if render_scope[2] is not None and render_scopes and render_scope in render_scopes:
+            # Keep the existing subtree and its controls when returning to the
+            # same view. A changed study, occurrence or model rebuilds it.
+            return no_update
         if not selected_study:
             return html.P(
                 "Select a study to view demographics.",
@@ -69,20 +127,25 @@ def register_demographics_callbacks(
             )
         
         try:
-            summary_context = _prepare_demographics_context(parquet_data, clustering_results)
+            summary_context = _prepare_demographics_context(parquet_data, clustering_for_study(clustering_results, selected_study))
             
-            cluster_view_options = _build_cluster_view_options(summary_context)
-            ordinal_options, ordinal_default = _build_ordinal_dropdown_options(summary_context)
-            default_min_patients = 200
+            controls = _demographics_threshold_state(
+                summary_context, selected_study, preferences,
+                base_study=parquet_data.get("_base_study"), session_id=session_id)
+            cluster_view_options = controls["options"]
+            ordinal_context = progression_context(selected_study, parquet_data)
+            ordinal_options, ordinal_default = _build_ordinal_dropdown_options(ordinal_context)
             age_rows, sex_rows = _build_demographics_concept_rows(
                 summary_context,
-                default_min_patients,
-                cluster_view="overall"
+                controls["value"],
+                cluster_view=controls["cluster_view"]
             )
-            ordinal_age_fig, ordinal_sex_fig = _create_ordinal_demographics_figures(summary_context, ordinal_default)
+            ordinal_age_fig, ordinal_sex_fig = _create_ordinal_demographics_figures(ordinal_context, ordinal_default)
             
             summary_section = html.Div(
                 [
+                    dcc.Store(id=_RENDER_SCOPE_ID, data=render_scope),
+                    dcc.Store(id=_CURRENT_STATE_ID, data=controls["state"]),
                     html.Div(
                         _build_demographic_kpi_cards(summary_context),
                         id="demographics-kpi-row",
@@ -129,14 +192,15 @@ def register_demographics_callbacks(
                                 [
                                     html.Div(
                                         [
-                                            html.Label("Minimum patients", style={"fontSize": "12px", "color": "#555"}),
+                                            html.Label("Minimum patients (0 = no extra minimum)", style={"fontSize": "12px", "color": "#555"}),
                                             dcc.Slider(
                                                 id="demographics-min-patient-slider",
-                                                min=25,
-                                                max=2000,
-                                                step=25,
-                                                value=default_min_patients,
-                                                marks={25: "25", 500: "500", 1000: "1000", 1500: "1500", 2000: "2000"},
+                                                min=0,
+                                                max=controls["max"],
+                                                step=1,
+                                                value=controls["value"],
+                                                marks=controls["marks"],
+                                                disabled=controls["disabled"],
                                                 tooltip={"placement": "bottom", "always_visible": False}
                                             ),
                                         ],
@@ -148,7 +212,7 @@ def register_demographics_callbacks(
                                             dcc.RadioItems(
                                                 id="demographics-concept-cluster-view",
                                                 options=cluster_view_options,
-                                                value="overall",
+                                                value=controls["cluster_view"],
                                                 inline=True,
                                                 inputStyle={"marginRight": "5px"},
                                                 labelStyle={"marginRight": "10px"}
@@ -214,6 +278,8 @@ def register_demographics_callbacks(
                     html.Div(
                         [
                             html.H4("Ordinal Progression", style={"fontSize": "16px", "marginBottom": "10px", "color": "#2c3e50"}),
+                            html.P(ordinal_context["progression_note"],
+                                   style={"fontSize": "12px", "color": "#666", "marginBottom": "8px"}),
                             dcc.Dropdown(
                                 id="demographics-ordinal-concept-dropdown",
                                 options=ordinal_options,
@@ -273,12 +339,23 @@ def register_demographics_callbacks(
     @app.callback(
         [Output("demographics-age-delta-table", "data"),
          Output("demographics-sex-skew-table", "data"),
-         Output("demographics-concept-source-note", "children")],
+         Output("demographics-concept-source-note", "children"),
+         Output("demographics-min-patient-slider", "max"),
+         Output("demographics-min-patient-slider", "value"),
+         Output("demographics-min-patient-slider", "marks"),
+         Output("demographics-min-patient-slider", "disabled"),
+         Output("demographics-concept-cluster-view", "options"),
+         Output("demographics-concept-cluster-view", "value"),
+         Output(_CURRENT_STATE_ID, "data")],
         [Input("selected-study-store", "data"),
          Input("clustering-results-store", "data"),
          Input("data-mode-store", "data"),
          Input("demographics-min-patient-slider", "value"),
          Input("demographics-concept-cluster-view", "value")],
+        [State("demographics-preferences-store", "data"),
+         State("session-id-store", "data"),
+         State(_CURRENT_STATE_ID, "data"),
+         State("main-tabs", "value")],
         prevent_initial_call=True
     )
     def update_demographics_concept_tables(
@@ -286,11 +363,34 @@ def register_demographics_callbacks(
         clustering_results: Optional[Dict],
         _data_mode: Optional[str],
         min_patients: Optional[int],
-        cluster_view: Optional[str]
+        cluster_view: Optional[str],
+        preferences=None,
+        session_id=None,
+        current_state=None,
+        active_tab=None,
     ):
         """Update concept-level demographic rankings."""
+        if active_tab is not None and active_tab != "demographics":
+            return (no_update,) * 10
+        # Read the mounted view's just-written state before its clientside copy
+        # reaches session storage. Never trust a previous view/session snapshot.
+        inner = current_state if isinstance(current_state, dict) else {}
+        rendered = inner.get("rendered", {})
+        scope = rendered.get("scope") if isinstance(rendered, dict) else None
+        if (inner.get("session_id") == session_id and isinstance(scope, list)
+                and scope and scope[0] == selected_study):
+            outer = preferences if isinstance(preferences, dict) and preferences.get("session_id") == session_id else {}
+            outer_studies = outer.get("studies", {}) if isinstance(outer.get("studies"), dict) else {}
+            inner_studies = inner.get("studies", {}) if isinstance(inner.get("studies"), dict) else {}
+            studies = {**inner_studies, **outer_studies}
+            current_study = rendered.get("study")
+            if current_study in inner_studies:
+                studies[current_study] = inner_studies[current_study]
+            preferences = dict(inner, studies=studies)
         if not selected_study:
-            return [], [], "Select a study."
+            controls = _demographics_threshold_state({}, None, preferences, session_id=session_id)
+            return ([], [], "Select a study.", 0, 0, controls["marks"], True,
+                    controls["options"], "overall", preferences if isinstance(preferences, dict) else controls["state"])
         
         parquet_data = load_study_parquet_data(
             selected_study,
@@ -299,32 +399,37 @@ def register_demographics_callbacks(
             loaded_parquet_data,
         )
         if parquet_data is None:
-            return [], [], "Study data not loaded."
+            controls = _demographics_threshold_state({}, selected_study, preferences, session_id=session_id)
+            return ([], [], "Study data not loaded.", 0, 0, controls["marks"], True,
+                    controls["options"], "overall", preferences if isinstance(preferences, dict) else controls["state"])
         
-        context = _prepare_demographics_context(parquet_data, clustering_results)
+        context = _prepare_demographics_context(parquet_data, clustering_for_study(clustering_results, selected_study))
         actual_data_mode = parquet_data.get("_mode", "patient")
-        selected_view = cluster_view or "overall"
-        age_rows, sex_rows = _build_demographics_concept_rows(context, min_patients, selected_view)
+        try:
+            triggered = {item["prop_id"].split(".")[0] for item in callback_context.triggered}
+        except Exception:
+            triggered = set()
+        controls = _demographics_threshold_state(
+            context, selected_study, preferences, base_study=parquet_data.get("_base_study"),
+            session_id=session_id, value=min_patients, cluster_view=cluster_view, triggered=triggered)
+        selected_view = controls["cluster_view"]
+        age_rows, sex_rows = _build_demographics_concept_rows(context, controls["value"], selected_view)
         
-        if selected_view == "overall":
-            if actual_data_mode == "summary":
-                note = "Ranking computed from overall concept_summaries.parquet."
-            else:
-                note = "Ranking computed from patient-level concept demographics."
-        else:
-            k_value = context.get("k_value")
-            if actual_data_mode == "summary" and k_value is not None:
-                note = f"Ranking computed from clustering_k{k_value}_summary.parquet for {selected_view}."
-            elif actual_data_mode != "summary" and k_value is not None:
-                note = f"Ranking computed from patient-level clustered demographics (k={k_value}) for {selected_view}."
-            else:
-                note = f"Ranking computed from cluster view {selected_view}."
+        source_label = "Overall target cohort" if selected_view == "overall" else f"Cluster {selected_view}"
+        population = controls["population"]
+        note = (f"{source_label}: {population:,} patients. Minimum: {controls['value']:,}."
+                if population is not None else f"{source_label}: population unavailable.")
+        if controls["population"] is None:
+            note += " Minimum-patient control is disabled."
+        if actual_data_mode == "summary":
+            note += " Summary counts follow disclosure rules."
+        if selected_view != "overall" and _get_concept_source_dataframe(context, selected_view).empty:
+            note = f"Concept demographics are unavailable for {selected_view}."
+        elif not age_rows and not sex_rows:
+            note += f" No concepts with available demographics met the minimum patient threshold ({controls['value']})."
         
-        if not age_rows and not sex_rows:
-            threshold_txt = min_patients if min_patients is not None else 0
-            note += f" No concepts met the minimum patient threshold ({threshold_txt})."
-        
-        return age_rows, sex_rows, note
+        return (age_rows, sex_rows, note, controls["max"], controls["value"], controls["marks"],
+                controls["disabled"], controls["options"], selected_view, controls["state"])
     
     
     @app.callback(
@@ -333,14 +438,18 @@ def register_demographics_callbacks(
         [Input("selected-study-store", "data"),
          Input("data-mode-store", "data"),
          Input("demographics-ordinal-concept-dropdown", "value")],
+        [State("main-tabs", "value")],
         prevent_initial_call=True
     )
     def update_demographics_ordinal_figures(
         selected_study: Optional[str],
         _data_mode: Optional[str],
-        selected_original_concept_id: Optional[str]
+        selected_original_concept_id: Optional[str],
+        active_tab=None,
     ):
         """Update ordinal progression figures for selected concept."""
+        if active_tab is not None and active_tab != "demographics":
+            return no_update, no_update
         if not selected_study:
             msg = "Select a study to view ordinal progression."
             return _create_demographics_message_figure(msg), _create_demographics_message_figure(msg)
@@ -355,9 +464,10 @@ def register_demographics_callbacks(
             msg = "Study data not loaded."
             return _create_demographics_message_figure(msg), _create_demographics_message_figure(msg)
         
-        context = _prepare_demographics_context(parquet_data, clustering_results=None)
+        context = progression_context(selected_study, parquet_data)
         options, default_value = _build_ordinal_dropdown_options(context)
-        selected_value = selected_original_concept_id or default_value
+        available = {option["value"] for option in options}
+        selected_value = selected_original_concept_id if selected_original_concept_id in available else default_value
         
         if not options:
             msg = "No ordinal concepts available for this study."

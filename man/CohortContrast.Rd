@@ -11,9 +11,9 @@ CohortContrast(
   pathToResults = getwd(),
   domainsIncluded = c("Drug", "Condition", "Measurement", "Observation", "Procedure",
     "Visit", "Visit detail", "Death"),
-  prevalenceCutOff = 10,
-  topK = FALSE,
-  presenceFilter = 0.005,
+  minEnrichmentRatio = 10,
+  maxConcepts = FALSE,
+  minTargetPrevalence = 0.005,
   complementaryMappingTable = NULL,
   runChi2YTests = TRUE,
   runLogitTests = TRUE,
@@ -21,14 +21,19 @@ CohortContrast(
   getSourceData = FALSE,
   maximumAbstractionLevel = 5,
   createOutputFiles = TRUE,
-  complName = NULL,
+  studyName = NULL,
   runRemoveTemporalBias = FALSE,
   removeTemporalBiasArgs = list(),
   runAutomaticHierarchyCombineConcepts = FALSE,
   automaticHierarchyCombineConceptsArgs = list(),
   runAutomaticCorrelationCombineConcepts = FALSE,
   automaticCorrelationCombineConceptsArgs = list(),
-  numCores = max(1L, ceiling(0.2 * parallel::detectCores()), na.rm = TRUE)
+  numCores = max(1L, ceiling(0.2 * parallel::detectCores()), na.rm = TRUE),
+  overwrite = FALSE,
+  prevalenceCutOff = NULL,
+  topK = NULL,
+  presenceFilter = NULL,
+  complName = NULL
 )
 }
 \arguments{
@@ -42,13 +47,26 @@ CohortContrast(
 
 \item{domainsIncluded}{list of CDM domains to include}
 
-\item{prevalenceCutOff}{numeric > if set, removes all of the concepts which are not present (in target) more than prevalenceCutOff times}
+\item{minEnrichmentRatio}{Minimum target-to-control patient-prevalence ratio.
+Selection keeps ratios strictly greater than this value. Default is 10.
+For example, 2 means more than twice as prevalent. FALSE is equivalent to 0.
+This selection cutoff is replaced when `maxConcepts` is supplied.}
 
-\item{topK}{numeric > if set, keeps this number of features in the analysis. Maximum number of features exported.}
+\item{maxConcepts}{Positive whole number limiting concepts ranked by enrichment,
+or FALSE (default) for no limit. It caps each abstraction level before tests
+and ranks selected concepts afterwards instead of using `minEnrichmentRatio`.}
 
-\item{presenceFilter}{numeric > if set, removes all features represented less than the given percentage}
+\item{minTargetPrevalence}{Patient-prevalence fraction used by the optional
+correlation-combining step. For example, 0.01 means 1 percent. Default is
+0.005. FALSE is equivalent to 0. It does not filter the initial statistical screen.}
 
-\item{complementaryMappingTable}{Mappingtable for mapping concept_ids if present, columns CONCEPT_ID, CONCEPT_NAME, NEW_CONCEPT_ID, NEW_CONCEPT_NAME, ABSTRACTION_LEVEL, TYPE}
+\item{complementaryMappingTable}{Optional data frame with `CONCEPT_ID`,
+`NEW_CONCEPT_ID` and `NEW_CONCEPT_NAME`; column names are case-insensitive.
+`ABSTRACTION_LEVEL` defaults to -1 and `TYPE` to `"custom"`. Uses the same
+validation and merging rules as [applyConceptMapping()]. Mappings apply
+after abstraction levels are generated and before the initial statistical
+screen; unlisted concepts are retained. `NULL` or a valid empty table means
+no custom mapping.}
 
 \item{runChi2YTests}{Boolean for running the CHI2Y test (chi-squared test
 for two proportions with Yates continuity correction).}
@@ -63,7 +81,8 @@ for two proportions with Yates continuity correction).}
 
 \item{createOutputFiles}{Boolean for creating output files, the default value is TRUE}
 
-\item{complName}{Name of the output study directory}
+\item{studyName}{Name of the output study folder inside `pathToResults`.
+Defaults to a timestamped name when saving.}
 
 \item{runRemoveTemporalBias}{Logical; when `TRUE`, runs `removeTemporalBias()`
 as an optional post-processing step.}
@@ -94,6 +113,18 @@ passed to `automaticCorrelationCombineConcepts()` (for example
 
 \item{numCores}{Number of cores to allocate to parallel processing.
 Defaults to 20 percent of detected cores (minimum 1).}
+
+\item{overwrite}{Whether to replace an existing study folder when saving.
+Defaults to FALSE. An existing named destination is checked before analysis.}
+
+\item{prevalenceCutOff}{Deprecated alias for \code{minEnrichmentRatio}.}
+
+\item{topK}{Deprecated alias for \code{maxConcepts}. The legacy value zero
+disables the limit, as does \code{FALSE}; \code{maxConcepts = 0} is invalid.}
+
+\item{presenceFilter}{Deprecated alias for \code{minTargetPrevalence}.}
+
+\item{complName}{Deprecated alias for \code{studyName}.}
 }
 \value{
 A CohortContrastObject. This is a list with the main analysis tables
@@ -105,6 +136,14 @@ A CohortContrastObject. This is a list with the main analysis tables
 }
 \description{
 Run CohortContrast Analysis
+}
+\details{
+Existing calls using the deprecated names remain supported and produce one
+warning listing the replacement names. Supplying an old name together with
+its replacement is an error, even when the values are equal. Omitted aliases
+do not override the new defaults. An explicitly supplied \code{complName = NULL}
+retains automatic study naming. The original positional argument order is
+unchanged; use the new names when updating scripts.
 }
 \examples{
 \donttest{
@@ -139,9 +178,9 @@ if (requireNamespace("CDMConnector", quietly = TRUE) &&
     targetTable = targetTable,
     controlTable = controlTable,
     pathToResults = tempdir(),
-    prevalenceCutOff = 1,
-    topK = 3,
-    presenceFilter = FALSE,
+    minEnrichmentRatio = 1,
+    maxConcepts = 3,
+    minTargetPrevalence = FALSE,
     runChi2YTests = TRUE,
     runLogitTests = TRUE,
     createOutputFiles = FALSE,

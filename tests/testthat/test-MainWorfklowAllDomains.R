@@ -39,9 +39,9 @@ test_that("All domains workflow", {
     pathToResults =  getwd(),
     domainsIncluded =  c("Drug", "Condition", "Measurement", "Observation",
                          "Procedure", "Visit", "Visit detail", "Death"),
-    prevalenceCutOff = 0,
-    presenceFilter = FALSE, # 0-1, percentage of people who must have the chosen feature present
-    complementaryMappingTable = FALSE, # A table for manual concept_id and concept_name mapping (merge)
+    minEnrichmentRatio = 0,
+    minTargetPrevalence = FALSE, # Fraction used by optional correlation combining
+    complementaryMappingTable = NULL, # A table for manual concept_id and concept_name mapping (merge)
     runChi2YTests = TRUE,
     runLogitTests = TRUE,
     createOutputFiles = FALSE,
@@ -49,8 +49,10 @@ test_that("All domains workflow", {
 
   expect_equal(length(data$selectedFeatureData$selectedFeatures$CONCEPT_NAME) == 5, TRUE)
   expect_equal(as.numeric(data$data_features[data$data_features$CONCEPT_NAME == "Diclofenac", "TARGET_SUBJECT_COUNT"]) == 830, TRUE)
-  expect_equal(data$data_features[data$data_features$CONCEPT_NAME == "Diclofenac", "CHI2Y"] == TRUE, TRUE)
-  expect_equal(data$data_features[data$data_features$CONCEPT_NAME == "Diclofenac", "LOGITTEST"] == FALSE, TRUE)
+  diclofenac_row <- which(data$data_features$CONCEPT_NAME == "Diclofenac")
+  expect_length(diclofenac_row, 1L)
+  expect_true(data$data_features$CHI2Y[[diclofenac_row]])
+  expect_false(data$data_features$LOGITTEST[[diclofenac_row]])
   expect_equal(length(data$data_patients[data$data_patients$CONCEPT_NAME == "Gastrointestinal hemorrhage", "TIME_TO_EVENT"]), 46)
   expect_equal(nrow(data$data_initial) == nrow(targetTable) + nrow(controlTable), TRUE)
   expect_equal(nrow(data$data_person) == nrow(dplyr::distinct(dplyr::select(rbind(targetTable, controlTable), subject_id))), TRUE)

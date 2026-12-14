@@ -9,7 +9,84 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from scipy import stats
 
+from data.occurrences import patient_rows_for_concept, concept_row_key, occurrence_columns, row_occurrence
 from config.constants import HERITAGE_ORDER
+from utils.helpers import get_percentage_axis_config
+
+
+def _finite_number(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if np.isfinite(value) else None
+
+
+def male_stat_key(row, heritage=None):
+    """Use clinical scope and public occurrence, independently of display flags."""
+    record = dict(row)
+    if heritage is not None:
+        record["HERITAGE"] = heritage
+    ordinal = record.get("IS_ORDINAL", record.get("is_ordinal", False))
+    original = record.get("ORIGINAL_CONCEPT_ID", record.get("original_concept_id"))
+    is_ordinal = (ordinal.strip().lower() in {"true", "1", "yes", "y"}
+                  if isinstance(ordinal, str) else bool(ordinal) if pd.notna(ordinal) else False)
+    if is_ordinal and original is not None and pd.notna(original):
+        record["CONCEPT_ID"] = original
+    return concept_row_key(record)
+
+
+def _legacy_male_aliases(stats):
+    aliases = {}
+    for key, entry in stats.items():
+        cid, _, heritage, occurrence = key
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            pass
+        alias = (heritage or "unknown", cid, int(occurrence) if occurrence is not None else 0)
+        aliases.setdefault(alias, []).append(entry)
+    return {**stats, **{alias: entries[0] for alias, entries in aliases.items() if len(entries) == 1}}
+
+
+def summary_male_prop_stats(concept_summaries, ordinal_summaries=None):
+    """Read exported sex confidence limits; never estimate support from counts."""
+    result = {}
+    for table in (concept_summaries, ordinal_summaries):
+        if not isinstance(table, pd.DataFrame) or table.empty:
+            continue
+        for row in occurrence_columns(table).to_dict("records"):
+            mean = _finite_number(row.get("male_proportion"))
+            if mean is None:
+                continue
+            low, high = _finite_number(row.get("male_ci_low")), _finite_number(row.get("male_ci_high"))
+            if low is None or high is None or not 0 <= low <= mean <= high <= 1:
+                low = high = np.nan
+            result[male_stat_key(row)] = {"mean_male_prop": mean, "ci_low": low, "ci_high": high}
+    return _legacy_male_aliases(result)
+
+
+def male_stat_entry(stats, row, heritage=None):
+    """Resolve full keys first; old patient/stat dictionaries retain safe aliases."""
+    key = male_stat_key(row, heritage)
+    if key in stats:
+        return stats[key]
+    cid, _, domain, occurrence = key
+    full_keys = [candidate for candidate in stats
+                 if len(candidate) == 4 and candidate[0] == cid and candidate[3] == occurrence]
+    compatible = [candidate for candidate in full_keys
+                  if all(left is None or right is None or left == right
+                         for left, right in zip(candidate[1:3], key[1:3]))]
+    if len(compatible) == 1:
+        return stats[compatible[0]]
+    if full_keys:
+        return None
+    number = int(occurrence) if occurrence is not None else 0
+    for value in (cid, int(cid) if cid and cid.lstrip("-").isdigit() else cid):
+        entry = stats.get((domain or "unknown", value, number))
+        if entry is not None:
+            return entry
+    return None
 
 
 def calculate_male_prop_stats(
@@ -36,7 +113,7 @@ def calculate_male_prop_stats(
     """
     male_prop_stats = {}
     
-    if data_patients.empty or data_initial.empty or data_person.empty:
+    if data_patients.empty or data_person.empty:
         return male_prop_stats
     
     # Filter to target cohort only (same patient can be in both target and control)
@@ -74,7 +151,7 @@ def calculate_male_prop_stats(
         person_map[pid] = gender
         if pid is not None:
             try:
-                person_map[int(float(str(pid).replace('.0', '')))] = gender
+                person_map[int(str(pid)[:-2] if str(pid).endswith('.0') else str(pid))] = gender
             except (ValueError, TypeError):
                 pass
             person_map[str(pid).replace('.0', '')] = gender
@@ -98,54 +175,11 @@ def calculate_male_prop_stats(
             # Get person IDs who have this concept
             ordinal_num = item.get("ordinal", 0)
             
-            if is_ordinal and ordinal_num > 0:
-                # For ordinals, filter to people who have at least ordinal_num occurrences
-                # Direct comparison (concept_id is normalized to match DataFrame type)
-                # Use target cohort only
-                concept_data = data_patients_target[
-                    (data_patients_target['__CONCEPT_ID_NORM'] == concept_id) &
-                    (data_patients_target['PREVALENCE'] > 0)
-                ].copy()
-                
-                if concept_data.empty:
-                    continue
-                
-                # Helper function to get unique occurrences
-                def get_unique_occurrences(time_list):
-                    if time_list is None:
-                        return []
-                    if isinstance(time_list, np.ndarray):
-                        if time_list.size == 0:
-                            return []
-                        valid_times = time_list[~np.isnan(time_list)]
-                        return sorted(np.unique(valid_times).tolist())
-                    if isinstance(time_list, (list, tuple)):
-                        if len(time_list) == 0:
-                            return []
-                        valid_times = [t for t in time_list if not pd.isna(t)]
-                        return sorted(list(set(valid_times)))
-                    return []
-                
-                # Extract occurrences for each person
-                concept_data["OCCURRENCES"] = concept_data["TIME_TO_EVENT"].apply(get_unique_occurrences)
-                
-                # Filter to people who have at least ordinal_num occurrences
-                concept_data = concept_data[concept_data["OCCURRENCES"].apply(len) >= ordinal_num].copy()
-                
-                if concept_data.empty:
-                    continue
-                
-                # Get person IDs who have this specific ordinal occurrence
-                concept_patients = concept_data['PERSON_ID'].unique()
-            else:
-                # For main concepts, get all people with the concept
-                # Direct comparison (concept_id is normalized to match DataFrame type)
-                # Use target cohort only
-                concept_patients = data_patients_target[
-                    (data_patients_target['__CONCEPT_ID_NORM'] == concept_id) &
-                    (data_patients_target['PREVALENCE'] > 0)
-                ]['PERSON_ID'].unique()
-            
+            selected_records = patient_rows_for_concept(data_patients_target, {
+                **item, "CONCEPT_ID": concept_id, "HERITAGE": heritage,
+            })
+            concept_patients = selected_records.PERSON_ID.unique()
+
             if len(concept_patients) == 0:
                 continue
             
@@ -157,7 +191,7 @@ def calculate_male_prop_stats(
                 if gender_concept_id is None or (isinstance(gender_concept_id, float) and pd.isna(gender_concept_id)):
                     # Try normalized int key
                     try:
-                        gender_concept_id = person_map.get(int(float(str(person_id).replace('.0', ''))))
+                        gender_concept_id = person_map.get(int(str(person_id)[:-2] if str(person_id).endswith('.0') else str(person_id)))
                     except (ValueError, TypeError):
                         pass
                 if gender_concept_id is None or (isinstance(gender_concept_id, float) and pd.isna(gender_concept_id)):
@@ -188,7 +222,7 @@ def calculate_male_prop_stats(
                 ci_high = mean_male_prop
             
             # Store statistics - convert concept_id to string for key consistency
-            key = (heritage or "unknown", str(concept_id), item.get("ordinal", 0))
+            key = male_stat_key(item, heritage)
             male_prop_stats[key] = {
                 "mean_male_prop": mean_male_prop,
                 "ci_low": ci_low,
@@ -196,7 +230,7 @@ def calculate_male_prop_stats(
                 "n": n
             }
     
-    return male_prop_stats
+    return _legacy_male_aliases(male_prop_stats)
 
 
 def create_male_prop_plot(
@@ -216,7 +250,8 @@ def create_male_prop_plot(
         overall_avg_male_prop: Overall average male proportion for the study (used to determine significance)
         cluster_male_prop_stats: Optional cluster-specific male proportion statistics
         show_cluster_overlay: Whether to show cluster overlay points
-        show_error_bars: Whether to show error bars (False for summary mode)
+        show_error_bars: Whether to show available confidence limits. Summary limits
+            come from stored endpoints; older summaries remain point-only.
         
     Returns:
         Plotly figure with male proportion plot, x_min, x_max, and overall_avg_male_prop
@@ -290,7 +325,7 @@ def create_male_prop_plot(
                     return None
                 concept_id_str = str(concept_id).replace(".0", "")
                 try:
-                    return int(float(concept_id_str))
+                    return int(concept_id_str)
                 except (ValueError, TypeError):
                     return concept_id_str
             
@@ -305,25 +340,25 @@ def create_male_prop_plot(
             # Look up statistics - try int key first (summary mode), then string key (patient mode)
             key_int = (heritage or "unknown", concept_id_normalized, ordinal)
             key_str = (heritage or "unknown", str(concept_id_normalized), ordinal)
-            stats = male_prop_stats.get(key_int) or male_prop_stats.get(key_str)
+            stats = male_stat_entry(male_prop_stats, item, heritage)
             
             if stats is None:
                 continue
             
-            mean_male_prop = stats["mean_male_prop"]
-            ci_low = stats["ci_low"]
-            ci_high = stats["ci_high"]
-            
+            mean_male_prop = _finite_number(stats.get("mean_male_prop"))
+            if mean_male_prop is None:
+                continue
+            ci_low = _finite_number(stats.get("ci_low"))
+            ci_high = _finite_number(stats.get("ci_high"))
+            has_ci = ci_low is not None and ci_high is not None and ci_low <= mean_male_prop <= ci_high
             all_mean_props.append(mean_male_prop)
-            all_ci_lows.append(ci_low)
-            all_ci_highs.append(ci_high)
+            if has_ci:
+                all_ci_lows.append(ci_low)
+                all_ci_highs.append(ci_high)
             
             # Determine if statistically significant (CI does not include overall average)
             is_significant = False
-            if (overall_avg_male_prop is not None and 
-                not pd.isna(overall_avg_male_prop) and 
-                not pd.isna(ci_low) and 
-                not pd.isna(ci_high)):
+            if has_ci and _finite_number(overall_avg_male_prop) is not None:
                 # Check if overall average is within the CI
                 if ci_low <= overall_avg_male_prop <= ci_high:
                     is_significant = False  # Gray - CI includes overall average
@@ -366,14 +401,14 @@ def create_male_prop_plot(
                 line=dict(dash="dash" if is_ordinal else "solid", color=color, width=1),
                 name=item.get("concept_name", "Unknown"),
                 hovertemplate=f"<b>{item.get('concept_name', 'Unknown')}</b><br>" +
-                              f"All - Male %: {mean_male_prop:.2%}<br>" +
-                              f"95% CI: [{ci_low:.2%}, {ci_high:.2%}]<extra></extra>",
+                              f"All - Male %: {mean_male_prop:.2%}" +
+                              (f"<br>95% CI: [{ci_low:.2%}, {ci_high:.2%}]" if has_ci else "") + "<extra></extra>",
                 showlegend=False,
                 opacity=opacity_all
             )
             
             # Only add error bars if requested
-            if show_error_bars:
+            if show_error_bars and has_ci:
                 scatter_kwargs["error_x"] = dict(
                     type='data',
                     symmetric=False,
@@ -387,11 +422,17 @@ def create_male_prop_plot(
             
             # Add cluster overlay point if available
             if show_cluster_overlay and cluster_male_prop_stats:
-                cluster_stats = cluster_male_prop_stats.get(key_int) or cluster_male_prop_stats.get(key_str)
-                if cluster_stats:
-                    cluster_mean = cluster_stats["mean_male_prop"]
-                    cluster_ci_low = cluster_stats["ci_low"]
-                    cluster_ci_high = cluster_stats["ci_high"]
+                cluster_stats = male_stat_entry(cluster_male_prop_stats, item, heritage)
+                if cluster_stats and _finite_number(cluster_stats.get("mean_male_prop")) is not None:
+                    cluster_mean = _finite_number(cluster_stats.get("mean_male_prop"))
+                    cluster_ci_low = _finite_number(cluster_stats.get("ci_low"))
+                    cluster_ci_high = _finite_number(cluster_stats.get("ci_high"))
+                    cluster_has_ci = (cluster_ci_low is not None and cluster_ci_high is not None
+                                      and cluster_ci_low <= cluster_mean <= cluster_ci_high)
+                    all_mean_props.append(cluster_mean)
+                    if cluster_has_ci:
+                        all_ci_lows.append(cluster_ci_low)
+                        all_ci_highs.append(cluster_ci_high)
                     
                     # Nudge cluster point up
                     y_pos_cluster = y_idx - y_nudge
@@ -411,13 +452,13 @@ def create_male_prop_plot(
                         ),
                         name=item.get("concept_name", "Unknown"),
                         hovertemplate=f"<b>{item.get('concept_name', 'Unknown')}</b><br>" +
-                                      f"Cluster - Male %: {cluster_mean:.2%}<br>" +
-                                      f"95% CI: [{cluster_ci_low:.2%}, {cluster_ci_high:.2%}]<extra></extra>",
+                                      f"Cluster - Male %: {cluster_mean:.2%}" +
+                                      (f"<br>95% CI: [{cluster_ci_low:.2%}, {cluster_ci_high:.2%}]" if cluster_has_ci else "") + "<extra></extra>",
                         showlegend=False
                     )
                     
                     # Only add error bars if requested
-                    if show_error_bars:
+                    if show_error_bars and cluster_has_ci:
                         cluster_scatter_kwargs["error_x"] = dict(
                             type='data',
                             symmetric=False,
@@ -443,6 +484,10 @@ def create_male_prop_plot(
                 col=1
             )
     
+    overall_avg_male_prop = _finite_number(overall_avg_male_prop)
+    if overall_avg_male_prop is not None:
+        all_mean_props.append(overall_avg_male_prop)
+
     # Calculate shared x-axis range
     # Always ensure the range includes [0, 1] or at least shows all data points with padding
     if all_mean_props:
@@ -500,7 +545,7 @@ def create_male_prop_plot(
             fixedrange=True,
             row=row_idx,
             col=1,
-            tickformat='.0%'  # Format as percentage
+            **get_percentage_axis_config(x_min, x_max),
         )
     
     # Add vertical lines for overall average male proportion after layout is set
@@ -533,4 +578,3 @@ def create_male_prop_plot(
         )
     
     return fig, x_min, x_max, overall_avg_male_prop
-

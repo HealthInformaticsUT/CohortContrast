@@ -8,9 +8,10 @@ checkPythonDeps()
 }
 \value{
 A data frame with package names and their installation status.
+  \code{installed} is FALSE when Plotly or Kaleido is below its required minimum.
 }
 \description{
-Checks if all required Python packages are installed.
+Checks if all required Python packages are installed at compatible versions.
 }
 \examples{
 \donttest{

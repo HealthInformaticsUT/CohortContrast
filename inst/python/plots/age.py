@@ -9,237 +9,108 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from scipy import stats
 
+from data.occurrences import patient_rows_for_concept
+from plots.prevalence import prevalence_key, prevalence_entry, prevalence_aliases
+from utils.helpers import normalize_concept_id
 from config.constants import HERITAGE_ORDER
 
 
-def calculate_age_stats(
-    active_concepts: List[Dict],
-    data_patients: pd.DataFrame,
-    data_initial: pd.DataFrame,
-    data_person: pd.DataFrame,
-    heritage_groups_order: Dict[str, List[Dict]],
-    filter_patient_ids: Optional[Set] = None
-) -> Dict[Tuple, Dict]:
-    """
-    Calculate average age for each concept based on people who have that concept.
-    
-    Args:
-        active_concepts: List of active concept dictionaries
-        data_patients: DataFrame with patient data including CONCEPT_ID and PERSON_ID
-        data_initial: DataFrame with COHORT_START_DATE and SUBJECT_ID
-        data_person: DataFrame with YEAR_OF_BIRTH and PERSON_ID
-        heritage_groups_order: Dictionary mapping heritage to list of items in display order
-        filter_patient_ids: Optional set of patient IDs to filter to (for cluster comparisons)
-        
-    Returns:
-        Dictionary mapping (heritage, concept_id, ordinal) -> age statistics
-    """
-    age_stats = {}
-    
-    if data_patients.empty or data_initial.empty or data_person.empty:
-        return age_stats
-    
-    # Filter to target cohort only (same patient can be in both target and control)
-    data_patients_target = data_patients[data_patients["COHORT_DEFINITION_ID"] == "target"].copy()
-    if "CONCEPT_ID" not in data_patients_target.columns:
-        return age_stats
-    
-    # If filter_patient_ids provided, further filter to those patients
-    if filter_patient_ids is not None:
-        data_patients_target = data_patients_target[
-            data_patients_target["PERSON_ID"].isin(filter_patient_ids)
-        ].copy()
-    
-    # Normalize concept IDs as strings so comparisons are robust to mixed int/str dtypes.
-    def _normalize_concept_id(concept_id):
-        if concept_id is None:
-            return None
-        concept_id_str = str(concept_id).strip().replace(".0", "")
-        return concept_id_str if concept_id_str and concept_id_str.lower() != "nan" else None
+def _finite_number(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if np.isfinite(value) else None
 
-    data_patients_target["__CONCEPT_ID_NORM"] = (
-        data_patients_target["CONCEPT_ID"]
-        .astype(str)
-        .str.strip()
-        .str.replace(".0", "", regex=False)
-    )
-    
-    # Create a mapping from SUBJECT_ID to COHORT_START_DATE
-    # IMPORTANT: Filter to target cohort first to avoid using control cohort dates
-    # (same person can be in both target and control with different dates)
-    # Also create mappings with multiple key types for robust lookup (int, float, str)
-    target_initial = data_initial[data_initial['COHORT_DEFINITION_ID'] == 'target']
-    initial_map = {}
-    for _, row in target_initial.iterrows():
-        sid = row['SUBJECT_ID']
-        date = row['COHORT_START_DATE']
-        # Store with multiple key types for robust lookup
-        initial_map[sid] = date
-        if sid is not None:
-            try:
-                initial_map[int(float(str(sid).replace('.0', '')))] = date
-            except (ValueError, TypeError):
-                pass
-            initial_map[str(sid).replace('.0', '')] = date
-    
-    # Create a mapping from PERSON_ID to YEAR_OF_BIRTH with multiple key types
-    person_map = {}
-    for _, row in data_person.iterrows():
-        pid = row['PERSON_ID']
-        year = row['YEAR_OF_BIRTH']
-        # Store with multiple key types for robust lookup
-        person_map[pid] = year
-        if pid is not None:
-            try:
-                person_map[int(float(str(pid).replace('.0', '')))] = year
-            except (ValueError, TypeError):
-                pass
-            person_map[str(pid).replace('.0', '')] = year
-    
-    # Process each concept
+
+def age_stat_aliases(values):
+    """Keep old three-part lookups only when they identify one full family."""
+    result = prevalence_aliases(values)
+    for key, value in list(result.items()):
+        if len(key) == 3 and key[1] is not None and str(key[1]).lstrip('-').isdigit():
+            integer = int(key[1])
+            if str(integer) == str(key[1]):
+                result[(key[0], integer, key[2])] = value
+    return result
+
+
+def age_stat_entry(values, row, heritage=None, reference_rows=None):
+    """Resolve exact clinical scope; ambiguous older aliases remain unavailable."""
+    key = prevalence_key(row, heritage)
+    if reference_rows is not None:
+        for candidate in values:
+            if (len(candidate) == 4 and candidate[0] == key[0] and candidate[3] == key[3]
+                    and any(value is None for value in candidate[1:3])
+                    and all(a is None or b is None or a == b for a,b in zip(candidate[1:3],key[1:3]))):
+                families = {prevalence_key(source) for source in reference_rows
+                            if prevalence_key(source)[0] == candidate[0] and prevalence_key(source)[3] == candidate[3]
+                            and all(a is None or b is None or a == b
+                                    for a,b in zip(candidate[1:3],prevalence_key(source)[1:3]))}
+                if len(families) > 1:
+                    return None
+    if reference_rows is not None and not any(len(candidate) == 4 and candidate[0] == key[0]
+                                              and candidate[3] == key[3] for candidate in values):
+        families = {prevalence_key(source) for source in reference_rows
+                    if prevalence_key(source)[0] == key[0] and prevalence_key(source)[2:] == key[2:]}
+        if len(families) > 1:
+            return None
+    return prevalence_entry(values, row, heritage)
+
+
+def calculate_age_stats(
+    active_concepts: List[Dict], data_patients: pd.DataFrame, data_initial: pd.DataFrame,
+    data_person: pd.DataFrame, heritage_groups_order: Dict[str, List[Dict]],
+    filter_patient_ids: Optional[Set] = None, *, _clamp_ci: bool = True,
+) -> Dict[Tuple, Dict]:
+    """Calculate ages at target index for each complete clinical occurrence key.
+
+    The global interval keeps its existing bounds; cluster callers retain their
+    existing unbounded interval by passing the internal ``_clamp_ci=False``.
+    """
+    if data_patients.empty or data_initial.empty or data_person.empty:
+        return {}
+    target = data_patients.loc[data_patients.COHORT_DEFINITION_ID.astype(str) == 'target'].copy()
+    if 'CONCEPT_ID' not in target:
+        return {}
+    if filter_patient_ids is not None:
+        members = {normalize_concept_id(value) for value in filter_patient_ids if pd.notna(value)}
+        target = target.loc[target.PERSON_ID.map(normalize_concept_id).isin(members)]
+    initial = data_initial.loc[data_initial.COHORT_DEFINITION_ID.astype(str) == 'target']
+    initial_map = {normalize_concept_id(person): date for person,date in
+                   zip(initial.SUBJECT_ID, initial.COHORT_START_DATE) if pd.notna(person)}
+    birth_map = {normalize_concept_id(person): year for person,year in
+                 zip(data_person.PERSON_ID, data_person.YEAR_OF_BIRTH) if pd.notna(person)}
+    result = {}
     for heritage, items in heritage_groups_order.items():
         for item in items:
-            is_ordinal = item.get("is_ordinal", False)
-            
-            if is_ordinal:
-                concept_id = _normalize_concept_id(item.get("original_concept_id"))
-            else:
-                concept_id = _normalize_concept_id(
-                    item.get("concept_id") or item.get("_concept_id")
-                )
-            
-            if concept_id is None:
-                continue
-            
-            # Get person IDs who have this concept
-            # For ordinals, we need to filter to people who have at least that many occurrences
-            ordinal_num = item.get("ordinal", 0)
-            
-            if is_ordinal and ordinal_num > 0:
-                # For ordinals, filter to people who have at least ordinal_num occurrences
-                # Use target cohort only
-                concept_data = data_patients_target[
-                    (data_patients_target['__CONCEPT_ID_NORM'] == concept_id) &
-                    (data_patients_target['PREVALENCE'] > 0)
-                ].copy()
-                
-                if concept_data.empty:
-                    continue
-                
-                # Helper function to get unique occurrences
-                def get_unique_occurrences(time_list):
-                    if time_list is None:
-                        return []
-                    if isinstance(time_list, np.ndarray):
-                        if time_list.size == 0:
-                            return []
-                        valid_times = time_list[~np.isnan(time_list)]
-                        return sorted(np.unique(valid_times).tolist())
-                    if isinstance(time_list, (list, tuple)):
-                        if len(time_list) == 0:
-                            return []
-                        valid_times = [t for t in time_list if t is not None and not (isinstance(t, (int, float)) and pd.isna(t))]
-                        return sorted(list(set(valid_times)))
-                    if isinstance(time_list, (int, float)) and not pd.isna(time_list):
-                        return [float(time_list)]
-                    return []
-                
-                # Extract occurrences for each person
-                concept_data["OCCURRENCES"] = concept_data["TIME_TO_EVENT"].apply(get_unique_occurrences)
-                
-                # Filter to people who have at least ordinal_num occurrences
-                concept_data = concept_data[concept_data["OCCURRENCES"].apply(len) >= ordinal_num].copy()
-                
-                if concept_data.empty:
-                    continue
-                
-                # Get person IDs who have this specific ordinal occurrence
-                concept_patients = concept_data['PERSON_ID'].unique()
-            else:
-                # For main concepts, get all people with the concept
-                # Use target cohort only
-                concept_patients = data_patients_target[
-                    (data_patients_target['__CONCEPT_ID_NORM'] == concept_id) &
-                    (data_patients_target['PREVALENCE'] > 0)
-                ]['PERSON_ID'].unique()
-            
-            if len(concept_patients) == 0:
-                continue
-            
-            # Calculate ages for these patients
+            key = prevalence_key(item, heritage)
+            row = {**item, 'CONCEPT_ID': key[0], 'ABSTRACTION_LEVEL': key[1], 'HERITAGE': key[2],
+                   'OCCURRENCE': int(key[3]) if key[3] is not None else None}
+            selected = patient_rows_for_concept(target, row)
             ages = []
-            for person_id in concept_patients:
-                # Get birth year - try multiple key types
-                birth_year = person_map.get(person_id)
-                if birth_year is None or (isinstance(birth_year, float) and pd.isna(birth_year)):
-                    # Try normalized int key
-                    try:
-                        birth_year = person_map.get(int(float(str(person_id).replace('.0', ''))))
-                    except (ValueError, TypeError):
-                        pass
-                if birth_year is None or (isinstance(birth_year, float) and pd.isna(birth_year)):
+            for person in {normalize_concept_id(value) for value in selected.PERSON_ID if pd.notna(value)}:
+                year, date = birth_map.get(person), initial_map.get(person)
+                if year is None or pd.isna(year) or date is None or pd.isna(date):
                     continue
-                
-                # Get cohort start date (use SUBJECT_ID = PERSON_ID) - try multiple key types
-                cohort_start = initial_map.get(person_id)
-                if cohort_start is None or (isinstance(cohort_start, float) and pd.isna(cohort_start)):
-                    # Try normalized int key
-                    try:
-                        cohort_start = initial_map.get(int(float(str(person_id).replace('.0', ''))))
-                    except (ValueError, TypeError):
-                        pass
-                if cohort_start is None or (isinstance(cohort_start, float) and pd.isna(cohort_start)):
-                    continue
-                
-                # Calculate age at cohort start date
                 try:
-                    cohort_date = pd.to_datetime(cohort_start)
-                    birth_year_int = int(birth_year)
-                    
-                    # Calculate age as year difference
-                    # Since we only have birth year (not exact date), this is approximate
-                    age = cohort_date.year - birth_year_int
-                    
-                    if age >= 0 and age <= 150:  # Sanity check (reasonable age range)
+                    age = pd.to_datetime(date).year - int(year)
+                    if 0 <= age <= 150:
                         ages.append(age)
                 except (ValueError, TypeError, AttributeError):
                     continue
-            
-            if len(ages) == 0:
+            if not ages:
                 continue
-            
-            # Calculate statistics
-            ages_array = np.array(ages)
-            mean_age = np.mean(ages_array)
-            std_age = np.std(ages_array, ddof=1) if len(ages) > 1 else 0
-            n = len(ages)
-            
-            # Calculate 95% confidence interval
-            # Clamp to reasonable age bounds to avoid extreme values from small samples
-            MIN_REASONABLE_AGE = 0
-            MAX_REASONABLE_AGE = 120
-            
-            from scipy import stats
-            if n > 1:
-                se = std_age / np.sqrt(n)
-                t_critical = stats.t.ppf(0.975, df=n-1)
-                ci_low = max(MIN_REASONABLE_AGE, mean_age - t_critical * se)
-                ci_high = min(MAX_REASONABLE_AGE, mean_age + t_critical * se)
+            mean = float(np.mean(ages))
+            deviation = float(np.std(ages, ddof=1)) if len(ages) > 1 else 0.
+            if len(ages) > 1:
+                margin = stats.t.ppf(.975, len(ages)-1) * deviation / np.sqrt(len(ages))
+                low, high = mean-margin, mean+margin
+                if _clamp_ci:
+                    low, high = max(0.,low), min(120.,high)
             else:
-                ci_low = mean_age
-                ci_high = mean_age
-            
-            # Store statistics
-            key = (heritage or "unknown", str(concept_id), item.get("ordinal", 0))
-            age_stats[key] = {
-                "mean_age": mean_age,
-                "ci_low": ci_low,
-                "ci_high": ci_high,
-                "n": n,
-                "std": std_age
-            }
-    
-    return age_stats
+                low = high = mean
+            result[key] = dict(mean_age=mean,ci_low=low,ci_high=high,n=len(ages),std=deviation)
+    return age_stat_aliases(result)
 
 
 def create_age_plot(
@@ -287,15 +158,18 @@ def create_age_plot(
         if not concept_id_str or concept_id_str.lower() == "nan":
             return None
         try:
-            return int(float(concept_id_str))
+            return int(concept_id_str)
         except (ValueError, TypeError):
             return concept_id_str
     
+    reference_rows = [{**item, "HERITAGE": heritage} for heritage,items in heritage_groups_order.items() for item in items]
+
     # Get heritages in order (only those that have data)
     heritages_with_data = [h for h in HERITAGE_ORDER if h in heritage_groups_order]
     
     # First pass: Calculate overall average age and determine x-axis range
     all_ages = []
+    reference_ages = []
     all_ci_lows = []
     all_ci_highs = []
     
@@ -313,12 +187,24 @@ def create_age_plot(
             
             lookup_key_int = (heritage_key, concept_id_key, item.get("ordinal", 0))
             lookup_key_str = (heritage_key, str(concept_id_key), item.get("ordinal", 0))
-            stats = age_stats.get(lookup_key_int) or age_stats.get(lookup_key_str)
+            stats = age_stat_entry(age_stats, item, heritage, reference_rows)
             
             if stats:
-                all_ages.append(stats["mean_age"])
-                all_ci_lows.append(stats["ci_low"])
-                all_ci_highs.append(stats["ci_high"])
+                for value in [stats.get("mean_age")]:
+                    if _finite_number(value) is not None:
+                        all_ages.append(float(value))
+                        reference_ages.append(float(value))
+                for name, values in (("ci_low", all_ci_lows), ("ci_high", all_ci_highs)):
+                    value = _finite_number(stats.get(name))
+                    if value is not None:
+                        values.append(value)
+                if show_cluster_overlay and cluster_age_stats:
+                    cluster = age_stat_entry(cluster_age_stats, item, heritage, reference_rows)
+                    if cluster:
+                        for name, values in (("mean_age", all_ages), ("ci_low", all_ci_lows), ("ci_high", all_ci_highs)):
+                            value = _finite_number(cluster.get(name))
+                            if value is not None:
+                                values.append(value)
     
     if not all_ages:
         fig = go.Figure()
@@ -335,9 +221,12 @@ def create_age_plot(
         )
         return fig
     
-    # Use passed overall_avg_age if available, otherwise calculate from mean ages
+    # Include a supplied reference line in the displayed range.
+    overall_avg_age = _finite_number(overall_avg_age)
     if overall_avg_age is None:
-        overall_avg_age = np.mean(all_ages) if all_ages else None
+        overall_avg_age = np.mean(reference_ages) if reference_ages else None
+    if overall_avg_age is not None:
+        all_ages.append(overall_avg_age)
     
     # Determine x-axis range (include all data points and CIs with some padding)
     min_age = min(min(all_ages), min(all_ci_lows)) if all_ci_lows else min(all_ages)
@@ -387,23 +276,23 @@ def create_age_plot(
             
             lookup_key_int = (heritage_key, concept_id_key, ordinal_val)
             lookup_key_str = (heritage_key, str(concept_id_key), ordinal_val)
-            stats = age_stats.get(lookup_key_int) or age_stats.get(lookup_key_str)
+            stats = age_stat_entry(age_stats, item_from_order, heritage, reference_rows)
             
             if not stats:
                 continue
             
-            mean_age = stats["mean_age"]
-            ci_low = stats["ci_low"]
-            ci_high = stats["ci_high"]
+            mean_age = _finite_number(stats.get("mean_age"))
+            if mean_age is None:
+                continue
+            ci_low = _finite_number(stats.get("ci_low"))
+            ci_high = _finite_number(stats.get("ci_high"))
+            has_ci = ci_low is not None and ci_high is not None and ci_low <= mean_age <= ci_high
             is_ordinal = is_ordinal_item  # Use the already-computed value
             
             # Determine if statistically significant (CI does not include overall average)
             # Gray if CI includes overall average (not significant), blue if it doesn't (significant)
             is_significant = False
-            if (overall_avg_age is not None and 
-                not pd.isna(overall_avg_age) and 
-                not pd.isna(ci_low) and 
-                not pd.isna(ci_high)):
+            if has_ci and overall_avg_age is not None:
                 # Check if overall average is within the CI
                 # If ci_low <= overall_avg_age <= ci_high, then NOT significant (gray)
                 # Otherwise, significant (blue)
@@ -450,12 +339,14 @@ def create_age_plot(
                     opacity=opacity_all
                 ),
                 showlegend=False,
-                hovertemplate=f"All - Age: {mean_age:.1f} years<br>95% CI: [{ci_low:.1f}, {ci_high:.1f}]<extra></extra>",
+                hovertemplate=(f"All - Age: {mean_age:.1f} years"
+                               + (f"<br>95% CI: [{ci_low:.1f}, {ci_high:.1f}]" if has_ci else "")
+                               + "<extra></extra>"),
                 opacity=opacity_all
             )
             
             # Only add error bars if requested
-            if show_error_bars:
+            if show_error_bars and has_ci:
                 scatter_kwargs["error_x"] = dict(
                     type='data',
                     symmetric=False,
@@ -469,11 +360,13 @@ def create_age_plot(
             
             # Add cluster overlay point if available
             if show_cluster_overlay and cluster_age_stats:
-                cluster_stats = cluster_age_stats.get(lookup_key_int) or cluster_age_stats.get(lookup_key_str)
-                if cluster_stats:
-                    cluster_mean = cluster_stats["mean_age"]
-                    cluster_ci_low = cluster_stats["ci_low"]
-                    cluster_ci_high = cluster_stats["ci_high"]
+                cluster_stats = age_stat_entry(cluster_age_stats, item_from_order, heritage, reference_rows)
+                if cluster_stats and _finite_number(cluster_stats.get("mean_age")) is not None:
+                    cluster_mean = _finite_number(cluster_stats.get("mean_age"))
+                    cluster_ci_low = _finite_number(cluster_stats.get("ci_low"))
+                    cluster_ci_high = _finite_number(cluster_stats.get("ci_high"))
+                    cluster_has_ci = (cluster_ci_low is not None and cluster_ci_high is not None
+                                      and cluster_ci_low <= cluster_mean <= cluster_ci_high)
                     
                     # Nudge cluster point up
                     y_pos_cluster = y_idx - y_nudge
@@ -492,11 +385,13 @@ def create_age_plot(
                             line=dict(width=2, color=cluster_color)
                         ),
                         showlegend=False,
-                        hovertemplate=f"Cluster - Age: {cluster_mean:.1f} years<br>95% CI: [{cluster_ci_low:.1f}, {cluster_ci_high:.1f}]<extra></extra>"
+                        hovertemplate=(f"Cluster - Age: {cluster_mean:.1f} years"
+                                       + (f"<br>95% CI: [{cluster_ci_low:.1f}, {cluster_ci_high:.1f}]" if cluster_has_ci else "")
+                                       + "<extra></extra>")
                     )
                     
                     # Only add error bars if requested
-                    if show_error_bars:
+                    if show_error_bars and cluster_has_ci:
                         cluster_scatter_kwargs["error_x"] = dict(
                             type='data',
                             symmetric=False,

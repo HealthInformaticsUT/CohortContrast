@@ -4,6 +4,8 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
+from utils.helpers import get_percentage_axis_config
+
 
 def add_combined_column_titles(
     fig_combined,
@@ -186,7 +188,6 @@ def update_combined_x_axes(
         fig_combined.update_xaxes(
             range=[prevalence_x_min, prevalence_x_max],
             title_text="Prevalence" if row_idx == num_rows else "",
-            tickformat=".0%",
             fixedrange=True,
             tickangle=0,
             showgrid=False,
@@ -194,6 +195,7 @@ def update_combined_x_axes(
             zeroline=False,
             row=row_idx,
             col=2,
+            **get_percentage_axis_config(prevalence_x_min, prevalence_x_max),
         )
 
         fig_combined.update_xaxes(
@@ -213,7 +215,6 @@ def update_combined_x_axes(
         fig_combined.update_xaxes(
             range=male_prop_range,
             title_text="Male Proportion" if row_idx == num_rows else "",
-            tickformat=".0%",
             fixedrange=True,
             tickangle=0,
             showgrid=False,
@@ -221,6 +222,7 @@ def update_combined_x_axes(
             zeroline=False,
             row=row_idx,
             col=4,
+            **get_percentage_axis_config(male_prop_range[0], male_prop_range[1]),
         )
 
         if cluster_data_available:

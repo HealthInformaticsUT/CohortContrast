@@ -14,6 +14,7 @@ serialized to JSON strings. This module automatically deserializes them back.
 from pathlib import Path
 from typing import Dict, Optional, List
 import json
+import copy
 import warnings
 import logging
 
@@ -110,7 +111,24 @@ def deserialize_json_columns(df: pd.DataFrame, columns: List[str] = None) -> pd.
             return val
         
         df = df.copy()  # Avoid SettingWithCopyWarning
-        df[col] = df[col].apply(parse_json_safe)
+        values = df[col]
+        candidate = values.dropna().head(1024)
+        repeated = (values.dtype == object and len(values) >= 2048
+                    and all(isinstance(value, str) for value in candidate)
+                    and candidate.nunique() * 2 < len(candidate))
+        if repeated and all(isinstance(value, str) for value in values.dropna()):
+            codes, unique = pd.factorize(values, sort=False)
+            if len(unique) * 2 < len(values):
+                parsed = [parse_json_safe(value) for value in unique]
+                def independent(value):
+                    if isinstance(value, np.ndarray):
+                        return copy.deepcopy(value) if value.dtype.hasobject else value.copy()
+                    return copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+                df[col] = [independent(parsed[code]) if code >= 0 else np.array([]) for code in codes]
+            else:
+                df[col] = values.apply(parse_json_safe)
+        else:
+            df[col] = values.apply(parse_json_safe)
         logger.info(f"  Deserialized JSON column: {col}")
     
     return df
@@ -126,11 +144,10 @@ def detect_data_mode(disease_folder: Path) -> str:
     Returns:
         "patient" or "summary"
     """
-    has_metadata = (disease_folder / "metadata.json").exists()
     has_concept_summaries = (disease_folder / "concept_summaries.parquet").exists()
     has_data_patients = (disease_folder / "data_patients.parquet").exists()
     
-    if has_metadata and has_concept_summaries:
+    if has_concept_summaries:
         return "summary"
     elif has_data_patients:
         return "patient"
@@ -240,7 +257,7 @@ def _csv_to_study_row(row: Dict, disease_folder: Path, mode: str) -> Dict:
     }
 
 
-def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
+def load_parquet_files(disease_folder: Path, comparison=None, occurrence=None) -> Dict[str, pd.DataFrame]:
     """
     Load all parquet files from a disease subfolder.
     Automatically detects patient mode vs summary mode.
@@ -253,14 +270,28 @@ def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
         Includes "_mode" key indicating "patient" or "summary"
     """
     parquet_data = {}
-    disease_folder = Path(disease_folder)
+    from data.comparisons import resolve_comparison, load_decision_log, merge_summary_features, FEATURE_COLUMNS
+    disease_folder, identity = resolve_comparison(disease_folder, comparison, occurrence)
+    parquet_data["_comparison"] = identity["comparison"]
+    parquet_data["_comparison_revision"] = identity["revision"]
+    parquet_data["_base_study"] = identity["study"]
+    parquet_data["_comparison_root"] = identity["root"]
+    parquet_data["_disease_folder"] = disease_folder
+    parquet_data["_occurrence_mode"] = identity["occurrence_mode"]
+    parquet_data["concept_log"] = load_decision_log(identity["root"])
     
     logger.info(f"load_parquet_files called for: {disease_folder}")
     
     # Detect data mode
     mode = detect_data_mode(disease_folder)
+    if identity.get("mode") and identity["mode"] != mode:
+        raise ValueError("Comparison data mode does not match its manifest.")
     parquet_data["_mode"] = mode
     logger.info(f"  Detected mode: {mode}")
+
+    # These scalars describe already shifted files. Never translate their times.
+    from data.time_origin import read_time_origin_files
+    parquet_data["_time_origin_days"], parquet_data["_time_origin_recorded"] = read_time_origin_files(disease_folder)
     
     if mode == "summary":
         # Summary mode - load pre-computed data
@@ -271,6 +302,8 @@ def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
             "complementaryMappingTable.parquet",
             "concept_summaries.parquet",
             "ordinal_summaries.parquet",
+            "first_occurrence_summaries.parquet",
+            "data_features_summary.parquet",
         ]
         
         # Clustering files will be loaded when needed via load_clustering_file()
@@ -281,10 +314,12 @@ def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
                 try:
                     df = pd.read_parquet(parquet_path, engine=PARQUET_ENGINE)
                     key = parquet_path.stem
+                    if key == "data_features_summary":
+                        df = df[[column for column in df if column in FEATURE_COLUMNS]].copy()
                     
                     # Pre-parse KDE JSON columns to avoid on-demand parsing during filter changes
                     # This improves filter performance significantly (85ms -> 0ms per filter change)
-                    if parquet_file in ["concept_summaries.parquet", "ordinal_summaries.parquet"]:
+                    if parquet_file in ["concept_summaries.parquet", "ordinal_summaries.parquet", "first_occurrence_summaries.parquet"]:
                         df = deserialize_json_columns(df, columns=['time_kde_x', 'time_kde_y'])
                     
                     parquet_data[key] = df
@@ -293,6 +328,11 @@ def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
                     logger.error(f"    Failed to load {parquet_file}: {e}")
                     warnings.warn(f"Failed to load {parquet_path}: {e}")
         
+        if "data_features_summary" in parquet_data and "concept_summaries" in parquet_data:
+            parquet_data["concept_summaries"] = merge_summary_features(
+                parquet_data["concept_summaries"], parquet_data["data_features_summary"]
+            )
+
         # Load metadata
         metadata = load_summary_metadata(disease_folder)
         if metadata:
@@ -379,6 +419,102 @@ def load_parquet_files(disease_folder: Path) -> Dict[str, pd.DataFrame]:
                     logger.error(f"  Failed to load {parquet_file}: {e}")
                     warnings.warn(f"Failed to load {parquet_path}: {e}")
     
+    from data.comparisons import load_comparison_manifest
+    from data.occurrences import (project_occurrences, feature_occurrence_view, retained_patient_records,
+                                  occurrence_columns, occurrence_number)
+    occurrence_mode = identity["occurrence_mode"]
+    if mode == "patient" and "data_patients" in parquet_data and "data_features" in parquet_data:
+        from data.comparisons import load_comparison_manifest
+        manifest = load_comparison_manifest(identity["root"])
+        occurrence_features = {}
+        if manifest and manifest.get("occurrence_view_type") == "features":
+            for view_mode, relative in manifest.get("occurrence_views", {}).items():
+                feature_path = identity["root"] / relative / "comparisons" / identity["comparison"] / "data_features.parquet"
+                if feature_path.is_symlink() or any(parent.is_symlink() for parent in feature_path.parents
+                                                   if parent != identity["root"].parent):
+                    raise ValueError("Occurrence feature files must not be symlinks.")
+                if not feature_path.is_file():
+                    raise ValueError("Declared occurrence feature view is incomplete.")
+                occurrence_features[view_mode] = occurrence_columns(deserialize_json_columns(pd.read_parquet(feature_path)), view_mode)
+        parquet_data["_occurrence_features"] = occurrence_features
+        if occurrence_mode in occurrence_features:
+            parquet_data["data_features"] = occurrence_features[occurrence_mode].copy()
+        retained_features = occurrence_features.get("all", parquet_data["data_features"])
+        canonical_target = identity["root"] / "target" / "data_patients.parquet"
+        canonical_control = disease_folder / "control_data_patients.parquet"
+        if canonical_target.exists() and canonical_control.exists():
+            if canonical_target.is_symlink() or canonical_target.parent.is_symlink() or canonical_control.is_symlink():
+                raise ValueError("Canonical occurrence files must not be symlinks.")
+            target = deserialize_json_columns(pd.read_parquet(canonical_target))
+            control = deserialize_json_columns(pd.read_parquet(canonical_control))
+            target["COHORT_DEFINITION_ID"], control["COHORT_DEFINITION_ID"] = "target", "control"
+            patients = retained_patient_records(pd.concat([target, control], ignore_index=True),
+                                               parquet_data["data_initial"], retained_features)
+        else:
+            saved = identity.get("saved_occurrence_mode", "all")
+            if saved != "all" and occurrence_mode != saved:
+                raise ValueError("Canonical patient records are unavailable for this occurrence. Re-export the study.")
+            patients = parquet_data["data_patients"]
+        if canonical_target.exists() and canonical_control.exists() or identity.get("saved_occurrence_mode", "all") == "all":
+            parquet_data["_canonical_patients"] = patients
+        parquet_data["data_patients"] = project_occurrences(patients, occurrence_mode)
+        parquet_data["data_features"] = feature_occurrence_view(parquet_data["data_features"],
+                                                                parquet_data["data_patients"], occurrence_mode)
+        if occurrence_number(occurrence_mode) not in (None, 1) and occurrence_mode not in occurrence_features and identity.get("saved_occurrence_mode", "all") != occurrence_mode:
+            for column in ("CHI2Y", "CHI2Y_P_VALUE", "LOGITTEST", "LOGITTEST_P_VALUE"):
+                parquet_data["data_features"][column] = np.nan
+        from data.processing import calculate_concept_metrics_from_patients
+        counts = calculate_concept_metrics_from_patients(parquet_data["data_patients"], parquet_data["data_initial"], parquet_data["data_features"])
+        for column in ("TARGET_SUBJECT_COUNT", "CONTROL_SUBJECT_COUNT", "TARGET_SUBJECT_PREVALENCE",
+                       "CONTROL_SUBJECT_PREVALENCE", "PREVALENCE_DIFFERENCE_RATIO"):
+            parquet_data["data_features"][column] = counts[column].to_numpy()
+    if mode == "summary":
+        parquet_data["_actual_first_occurrence_summaries"] = parquet_data.get("first_occurrence_summaries")
+        if occurrence_mode not in ("all", "first"):
+            manifest = load_comparison_manifest(identity["root"])
+            if manifest and "first" in manifest.get("occurrence_views", {}):
+                first_folder, _ = resolve_comparison(identity["root"], identity["comparison"], "first")
+                actual_first = first_folder / "first_occurrence_summaries.parquet"
+                if actual_first.is_file() and not actual_first.is_symlink():
+                    parquet_data["_actual_first_occurrence_summaries"] = pd.read_parquet(actual_first)
+                else:
+                    parquet_data["_actual_first_occurrence_summaries"] = None
+            else:
+                parquet_data["_actual_first_occurrence_summaries"] = None
+        for key in ("concept_summaries", "data_features_summary", "first_occurrence_summaries"):
+            if key in parquet_data:
+                table_mode = "first" if occurrence_mode == "all" and key == "first_occurrence_summaries" else occurrence_mode
+                parquet_data[key] = occurrence_columns(parquet_data[key], table_mode)
+                parquet_data[key].attrs["occurrence_mode"] = occurrence_mode
+        if "ordinal_summaries" in parquet_data:
+            parquet_data["ordinal_summaries"] = occurrence_columns(parquet_data["ordinal_summaries"])
+            if occurrence_mode == "all":
+                # All-view timing rows can contain several numbered occurrences.
+                # Their exact R tests and disclosure decisions live in the saved
+                # occurrence feature tables, not in rounded timing counts.
+                manifest = load_comparison_manifest(identity["root"])
+                numbered_features = []
+                if manifest:
+                    for view_mode in manifest.get("occurrence_views", {}):
+                        if view_mode == "all":
+                            continue
+                        view_folder, _ = resolve_comparison(identity["root"], identity["comparison"], view_mode)
+                        feature_path = view_folder / "data_features_summary.parquet"
+                        if feature_path.is_symlink():
+                            raise ValueError("Occurrence summary features must not be symlinks.")
+                        if feature_path.is_file():
+                            features = pd.read_parquet(feature_path, engine=PARQUET_ENGINE)
+                            features = features[[column for column in features if column in FEATURE_COLUMNS]]
+                            numbered_features.append(occurrence_columns(features, view_mode))
+                if numbered_features:
+                    parquet_data["ordinal_summaries"] = merge_summary_features(
+                        parquet_data["ordinal_summaries"], pd.concat(numbered_features, ignore_index=True)
+                    )
+        for key in list(parquet_data):
+            if key.startswith("clustering_k") and key.endswith("_summary"):
+                parquet_data[key] = occurrence_columns(parquet_data[key], occurrence_mode if occurrence_mode != "all" else None)
+        if occurrence_mode != "all":
+            parquet_data.pop("ordinal_summaries", None)
     return parquet_data
 
 
@@ -472,24 +608,33 @@ def load_study_summaries(data_dir: Path) -> pd.DataFrame:
         if not disease_folder.is_dir():
             continue
         
+        # A named container appears once; nested branches are resolved only after selection.
+        try:
+            from data.comparisons import resolve_comparison
+            selected_folder, _ = resolve_comparison(disease_folder)
+        except ValueError as exc:
+            warnings.warn(f"Invalid comparison study {disease_folder.name}: {exc}")
+            continue
+
         # Use detected data mode, not just metadata existence.
-        mode = detect_data_mode(disease_folder)
-        metadata_path = disease_folder / "metadata.json"
+        mode = detect_data_mode(selected_folder)
+        metadata_path = selected_folder / "metadata.json"
 
         # Prefer metadata.json when present (both summary and patient modes).
         if metadata_path.exists():
             try:
-                metadata = load_summary_metadata(disease_folder)
+                metadata = load_summary_metadata(selected_folder)
                 if metadata:
                     row_data = _metadata_to_study_row(metadata, disease_folder, mode)
                     if row_data:
+                        row_data["study"] = disease_folder.name
                         study_data.append(row_data)
                         continue
             except Exception as e:
                 warnings.warn(f"Failed to load metadata from {metadata_path}: {e}. Falling back to CSV.")
         
         # Fallback to CSV file
-        csv_files = list(disease_folder.glob("*.csv"))
+        csv_files = list(selected_folder.glob("*.csv"))
         
         if not csv_files:
             warnings.warn(f"No study metadata found in {disease_folder} (mode: {mode}). Skipping.")
@@ -501,6 +646,7 @@ def load_study_summaries(data_dir: Path) -> pd.DataFrame:
         try:
             df = pd.read_csv(csv_path)
             row = _csv_to_study_row(df.iloc[0].to_dict(), disease_folder, mode)
+            row["study"] = disease_folder.name
             study_data.append(row)
         except Exception as e:
             warnings.warn(f"Failed to load CSV from {csv_path}: {e}")

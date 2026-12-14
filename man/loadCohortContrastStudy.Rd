@@ -18,6 +18,8 @@ A `CohortContrastObject`.
 \description{
 Loads a saved study folder produced by `CohortContrast()` and reconstructs a
 `CohortContrastObject` for downstream post-processing.
+Named-comparison folders restore every comparison and the decision log.
+Older single-comparison folders are exposed as a `"default"` comparison.
 }
 \examples{
 if (requireNamespace("nanoparquet", quietly = TRUE)) {

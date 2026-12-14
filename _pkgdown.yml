@@ -20,3 +20,107 @@ template:
     border-radius: 0.5rem
     btn-border-radius: 0.25rem
     danger: '#A6081A'
+
+articles:
+- title: Start here
+  navbar: Start here
+  contents:
+  - a00_introduction
+  - a01_execution
+  - a15_iterative_comparisons
+  - a02_interface
+  - a10_air_gapped_server_setup
+- title: Viewer guides
+  navbar: Viewer guides
+  contents:
+  - a03_dashboard_composite
+  - a04_trajectories_tab
+  - a05_overlap_tab
+  - a06_mappings_tab
+  - a07_patient_vs_summary_mode
+  - a08_demographics_tab
+  - a09_sidepanel_controls
+- title: Examples and interpretation
+  navbar: Examples and interpretation
+  contents:
+  - a11_interpreting_results_lc500
+  - a12_interpreting_summary_results_lc500s
+  - a13_article_case_studies
+  - a14_icd10_atlas_generation
+
+reference:
+- title: Prepare a target and compare cohorts
+  contents:
+  - prepareTarget
+  - addComparison
+  - setActiveComparison
+  - getDataFeatures
+  - CohortContrast
+- title: Define cohort tables
+  contents:
+  - cohortFromCohortTable
+  - cohortFromJSON
+  - cohortFromCSV
+  - cohortFromDataTable
+  - createControlCohortInverse
+  - createControlCohortMatching
+  - matchCohortsByAge
+  - resolveCohortTableOverlaps
+- title: Record concept decisions and choose timing
+  contents:
+  - applyConceptMapping
+  - automaticHierarchyCombineConcepts
+  - automaticCorrelationCombineConcepts
+  - generateMappingTable
+  - removeConcepts
+  - removeTemporalBias
+  - setOccurrenceMode
+  - setTimeOrigin
+- title: Save studies and export aggregates or plots
+  contents:
+  - saveCohortContrastStudy
+  - loadCohortContrastStudy
+  - precomputeSummary
+  - readSummary
+  - checkDataMode
+  - createViewerCompositePlot
+- title: Run the Viewer and configure Python
+  contents:
+  - runCohortContrastViewer
+  - stopCohortContrastViewer
+  - configurePython
+  - getPythonInfo
+  - checkPythonDeps
+  - installPythonDeps
+  - installPythonDepsOffline
+- title: Additional concept analyses
+  contents:
+  - nGramDiscovery
+  - nGramClusterSummarization
+  - getTopSeparatingConcepts
+- title: Implementation helpers
+  desc: Lower-level helpers used by the package. Start new analyses with the public workflow functions above.
+  contents:
+  - CohortContrastViewer
+  - buildStudyMetadata
+  - calculateDataFeatures
+  - convertToAbsolutePath
+  - createCohortContrastCdm
+  - createDataFeatures
+  - createPathToResults
+  - filterTemporalBiasConcepts
+  - generateSourceTables
+  - generateTables
+  - handleFeatureSelection
+  - handleMapping
+  - handleTests
+  - performPrevalenceAnalysis
+  - performPrevalenceAnalysisLogistic
+  - printCustomMessage
+  - queryMatchedControlPrevalences
+  - resolveConceptNameOverlap
+  - sanitize
+  - sanitizeSingle
+  - saveObjectMetadata
+  - saveObjectMetadataJson
+  - saveResult

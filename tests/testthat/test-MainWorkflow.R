@@ -36,10 +36,10 @@ test_that("Created features table is correct.", {
     controlTable = controlTable,
     pathToResults =getwd(), #paste(getwd(), '/tests/testthat', sep = ''),
     domainsIncluded = c("Drug"),
-    prevalenceCutOff = 0,
-    topK = 10, # Number of features to export
-    presenceFilter = FALSE, # 0-1, percentage of people who must have the chosen feature present
-    complementaryMappingTable = FALSE, # A table for manual concept_id and concept_name mapping (merge)
+    minEnrichmentRatio = 0,
+    maxConcepts = 10, # Number of features to export
+    minTargetPrevalence = FALSE, # Fraction used by optional correlation combining
+    complementaryMappingTable = NULL, # A table for manual concept_id and concept_name mapping (merge)
     runChi2YTests = FALSE,
     runLogitTests = FALSE,
     createOutputFiles = FALSE,

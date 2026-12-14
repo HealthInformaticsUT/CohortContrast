@@ -2,7 +2,7 @@
 % Please edit documentation in R/combine_concepts.R
 \name{automaticCorrelationCombineConcepts}
 \alias{automaticCorrelationCombineConcepts}
-\title{Function for automatically combining concepts by hierarchy mapping}
+\title{Combine concepts using patient-level correlation}
 \usage{
 automaticCorrelationCombineConcepts(
   data,
@@ -19,7 +19,7 @@ automaticCorrelationCombineConcepts(
 
 \item{minCorrelation}{minimum correlation to use for automatic concept combining}
 
-\item{maxDaysInBetween}{minimum days between concepts to use for automatic concept combining}
+\item{maxDaysInBetween}{maximum median days between concepts for automatic concept combining}
 
 \item{heritageDriftAllowed}{boolean for allowing heritage drift (combining concepts from differing heritages)}
 }
@@ -30,7 +30,7 @@ A CohortContrastObject with correlation-based concept merges applied.
   complementary mapping table to reflect the executed correlation mappings.
 }
 \description{
-Function for automatically combining concepts by hierarchy mapping
+Combine concepts using patient-level correlation
 }
 \examples{
 study <- structure(

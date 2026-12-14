@@ -55,6 +55,14 @@ k5Overlap <- readSummaryParquet(file.path(studyPath, "clustering_k5_pairwise_ove
 This vignette explains what each summary-mode dataframe stores in the bundled
 `lc500s` study.
 
+This is a legacy example archive, not a complete template for newly generated
+1.1.0 summaries. New exports preserve named comparisons and occurrence views,
+and record additional coverage and export-status metadata. Use
+[`readSummary()`](../reference/readSummary.html) to inspect those saved views;
+the [iterative-comparison guide](a15_iterative_comparisons.html) shows how to
+produce them. Legacy identifiers and aliases in the examples below remain
+readable without changing their recorded values.
+
 For each dataframe:
 
 - You get markdown column descriptions.
@@ -123,13 +131,20 @@ utils::head(conceptSummaries, 10)
 
 ## `ordinal_summaries.parquet`
 
-One row per ordinalized concept event (for repeated occurrences like 1st, 2nd, 3rd).
+One row per retained concept and occurrence rank (1st, 2nd, through 10th where
+available). The bundled `lc500s` archive illustrates an older format with
+derived identifiers and ordinal suffixes in names. New exports keep the
+original concept ID and use `OCCURRENCE` to distinguish ranks. Keep domain and
+abstraction level with that ID when selecting or joining rows.
 
 Column descriptions:
 
-- `CONCEPT_ID`: Ordinal concept identifier (derived).
+- `CONCEPT_ID`: Original clinical concept identifier in new exports; derived
+  ordinal identifier in older archives such as this example.
 - `HERITAGE`: Domain/heritage.
-- `ORDINAL`: Ordinal index (`1`, `2`, ...).
+- `ABSTRACTION_LEVEL`: Retained concept level when supplied by the source study.
+- `OCCURRENCE`: Numbered retained occurrence (`1` through `10`) in new exports.
+- `ORDINAL`: Compatibility alias for the occurrence rank.
 - `time_count`: Number of timing observations.
 - `time_min`: Minimum time-to-event.
 - `time_max`: Maximum time-to-event.
@@ -148,8 +163,9 @@ Column descriptions:
 - `n_ages`: Number of non-missing ages used.
 - `male_proportion`: Male proportion.
 - `ordinal_name_suffix`: Human-readable ordinal suffix (`1st`, `2nd`, ...).
-- `ORIGINAL_CONCEPT_ID`: Base concept id before ordinal expansion.
-- `CONCEPT_NAME`: Ordinalized concept name (for example `Death 2nd`).
+- `ORIGINAL_CONCEPT_ID`: Base concept ID; equal to `CONCEPT_ID` in new exports.
+- `CONCEPT_NAME`: Concept name. Older archives can append a suffix such as
+  `Death 2nd`; the Viewer uses occurrence metadata to label current subrows.
 - `IS_ORDINAL`: Flag for ordinal rows (`TRUE` here).
 - `time_histogram_bins`: JSON text for histogram bin edges.
 - `time_histogram_counts`: JSON text for histogram counts.
@@ -180,7 +196,10 @@ Shared columns (`k=2,3,4,5`):
 - `total_cluster_patients`: Cluster size.
 - `CONCEPT_NAME`: Concept name.
 - `ORIGINAL_CONCEPT_ID`: Base concept id.
-- `ORDINAL`: Ordinal index (0 for non-ordinal rows).
+- `HERITAGE`, `ABSTRACTION_LEVEL`: Clinical scope, when present in the archive.
+- `OCCURRENCE`: `NA` for all retained records, or the selected numbered
+  occurrence in new exports. The Viewer displays `NA` as **All**.
+- `ORDINAL`: Compatibility rank; older archives can use 0 for main rows.
 - `IS_ORDINAL`: Ordinal flag.
 - `age_mean`: Mean age for concept-positive patients in cluster.
 - `age_std`: Age standard deviation in cluster.
@@ -268,3 +287,193 @@ Column descriptions:
 ```{r}
 utils::head(mappingTable, 10)
 ```
+
+## Additional aggregate tables
+
+New summary exports include the files below when `generatorTables = TRUE`
+(the default). They are available in the returned `files` list and the summary
+folder, including when that folder is compressed for transfer. They do not add
+panels to the Viewer. Older bundled examples may not contain these files.
+
+```{r, eval=FALSE}
+summary_result <- CohortContrast::precomputeSummary(
+  studyPath = "studies/LungCancer_1Y",
+  minCellCount = 5
+)
+
+summary <- CohortContrast::readSummary(summary_result$outputPath)
+occurrences <- summary$tables$occurrence_counts
+burden <- summary$tables$patient_burden
+pairs <- summary$tables$pairwise_timing
+summary$status
+```
+
+`metadata.json` records the filenames actually written in
+`generator_tables.files`, with format version 1. A failed additional table
+produces a warning and is omitted from that list. `generatorTables = FALSE`
+omits the additional generator tables and retains the earlier clustering rules.
+First-occurrence timing and export status are generated in either mode.
+
+### Occurrence counts
+
+`occurrence_counts.parquet` describes how many patients have a concept on a
+particular number of distinct days. Repeated records on the same rounded day
+count once. The concept key includes `HERITAGE` when the ordinal summaries use
+that key.
+
+| Column | Meaning |
+| --- | --- |
+| `CONCEPT_ID` | Concept identifier, stored as a string. |
+| `HERITAGE` | Source domain, included only when part of the concept key. |
+| `occurrences_from`, `occurrences_to` | Inclusive band limits. An upper limit of `-1` means no upper bound. |
+| `patient_count` | Number of patients in the band. |
+| `occurrence_sum` | True sum of distinct occurrence days across those patients. |
+
+Starting bands are individual values 1 to 10, followed by 11 to 15, 16 to 20,
+21 to 30, 31 to 50, 51 to 100 and 101 or more.
+
+### Patient burden
+
+`patient_burden.parquet` describes the overall target population.
+`clustering_k{k}_patient_burden.parquet` provides the same measures for the
+patients assigned to each cluster. Both use all retained concepts, including
+those not selected as clustering features.
+
+| Column | Meaning |
+| --- | --- |
+| `measure` | One of the six measures below. |
+| `group` | `overall`, or a cluster label such as `C1`. |
+| `value_from`, `value_to` | Inclusive band limits. An upper limit of `-1` means no upper bound. |
+| `patient_count` | Number of patients in the band. |
+| `value_sum` | True sum of the measure across those patients. |
+
+| Measure | Value for one patient |
+| --- | --- |
+| `n_concepts` | Number of distinct concept identifiers. |
+| `n_days` | Number of distinct rounded days with a retained record. |
+| `n_records` | Number of distinct concept and day combinations. |
+| `n_weeks` | Number of distinct weeks, calculated as `floor(day / 7)`. |
+| `max_records_day` | Largest number of distinct concepts on one day. |
+| `max_records_week` | Largest number of distinct concept and day combinations in one week. |
+
+The overall table includes target patients present in the input with no retained
+records, giving them zero for each measure. Cluster tables include only assigned
+patients. Patient-level intermediate values are not written to the summary.
+
+Starting bands are individual values 0 to 20, followed by 21 to 25, 26 to 30,
+31 to 40, 41 to 50, 51 to 75, 76 to 100, 101 to 150, 151 to 200, 201 to 300,
+301 to 500 and 501 or more.
+
+### Pair timing
+
+`pairwise_timing.parquet` contains one row for each unordered pair of concepts
+with sufficient patient support. Concept identifiers are sorted as strings.
+The signed timing difference is the first day of concept 2 minus the first day
+of concept 1. Following the supplied pair-timing definition, this table floors
+relative days. The two histogram tables round them. These rules agree for
+whole-day input.
+
+| Column | Meaning |
+| --- | --- |
+| `concept_id_1`, `concept_id_2` | Concept identifiers, stored as strings. |
+| `n_both` | Patients with both concepts. |
+| `n_first_same_day` | Patients whose first records of the two concepts share a day. |
+| `n_first_within_7_days` | Patients whose first records are at most seven days apart in either direction. |
+| `n_first_1_before_2` | Patients whose first record of concept 1 precedes concept 2. |
+| `median_days_first_1_to_first_2` | Median signed difference between the first recorded days. |
+| `n_days_1`, `n_days_2` | Sum of distinct occurrence days for each concept among patients with both. |
+| `n_shared_days` | Sum of patient-days containing both concepts. |
+| `log_days_correlation` | Correlation between log occurrence-day counts among patients with both, rounded to two decimals. |
+
+Median differences and correlations require at least 20 patients with both
+concepts. A correlation is also missing if a concept's occurrence count has no
+variation in that group. Missing values are not zeros.
+
+### Small counts and clusters
+
+For the two histogram types, a nonempty band with fewer than `minCellCount`
+patients merges into its neighbour below, working from the largest band down.
+A remaining sparse lowest band merges upward. Empty bands are omitted. A
+concept or group with fewer than `minCellCount` patients contributes no rows.
+This preserves true patient totals and sums without inflating counts.
+
+Exact totals can still reveal smaller subgroups within a merged band. For
+example, a 1 to 2 occurrence band containing five patients with six occurrences
+in total implies that one patient had two occurrences. The requested format
+retains these exact sums, so band merging alone does not prevent every possible
+inference about smaller counts.
+
+Pair timing always uses at least `max(minCellCount, 5)` actual patients,
+including when `minCellCount` is zero or one. Pairs below that threshold are
+omitted. Within retained pairs, counts with insufficient support are missing
+rather than raised to the threshold. Shared-day totals require that many
+distinct patients, even when one patient has many shared days. Related counts
+are also withheld where subtraction would reveal a small count.
+
+With `minCellCount <= 1`, histogram merging is turned off. The five-patient
+minimum for pair counts and the 20-patient requirement for pair medians and
+correlations still apply. A larger `minCellCount` also raises these minimums.
+Existing Viewer summary tables retain their previous disclosure rules.
+
+When the additional exports are enabled, a clustering solution is omitted if
+any cluster has fewer than `max(minCellCount, 20)` patients. Its files and its
+metadata entry are omitted together. Other requested cluster counts continue
+to run. The warning identifies the requested `k` without exposing the small
+cluster's actual size.
+
+## Reading and plotting a summary in R
+
+`readSummary(path)` loads the known aggregate tables into `$tables`, stored
+clustering solutions into `$clusters`, and export details into `$metadata` and
+`$status`. It ignores unknown files and patient-level files. A missing optional
+table remains absent. A withheld value remains `NA`, distinct from a real zero.
+The object can be inspected or passed straight to the composite plotting function.
+
+```{r, eval=FALSE}
+summary <- CohortContrast::readSummary("studies/LungCancer_1Y_summary")
+summary$clusters[["3"]]$summary
+
+CohortContrast::createViewerCompositePlot(
+  summary, clusterK = 3, timing = "first",
+  showAge = TRUE, showMale = TRUE,
+  outputPath = "first_occurrences.html"
+)
+```
+
+`clusterK` selects a stored solution. If omitted, the available solution with
+the highest silhouette score is used. When scores are unavailable, the smallest
+stored k is used. Summary plots do not require patient cluster assignments.
+
+The same function accepts a patient study folder. For that input,
+`clusterAssignments` can supply the cluster membership. Without assignments,
+the plot contains the selected timing, prevalence and demographic columns.
+
+## First-occurrence timing and export status
+
+`first_occurrence_summaries.parquet` is independent of the ordinal continuation
+rule and `generatorTables`. For each retained concept, it uses the earliest
+finite recorded time for each patient, preserving negative and fractional days.
+Its medians, quartiles and density therefore describe patients' first records.
+They are not the all-occurrence summaries relabelled as first occurrences.
+
+The table contains concept identifiers, names, the timing basis `first`,
+support counts, minimum, maximum, median, quartiles and KDE coordinates.
+When fewer than `max(minCellCount, 5)` patients support a concept, its support
+counts and timing statistics are missing and its KDE arrays are empty.
+No patient identifiers or per-patient dates are included.
+
+`timing = "all"` retains the all-occurrence view. `timing = "first"` hides
+ordinal rows. Stored cluster timing summaries describe all occurrences, so they
+are not overlaid in the summary first view. Cluster prevalence remains available.
+Old summary folders without the new timing file must be re-exported to use it.
+
+The returned `$status`, also stored as `export_status` in `metadata.json`, lists
+written, skipped and failed outputs. A partial status means a requested output
+failed or a requested clustering solution was unavailable. Check its reason
+before sharing. Older summaries without this status report `unknown`.
+
+Only the study's recognised four-column metadata CSV is eligible for copying.
+It must contain one row with `study`, `target_patients`, `control_patients` and
+`chi2y_count`. Other CSVs are ignored. Summary output must be separate from the
+patient folder, and unrelated CSVs already in the output folder cause an error
+rather than being deleted. Compress the completed summary folder for transfer.

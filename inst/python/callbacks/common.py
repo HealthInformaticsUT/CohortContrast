@@ -8,6 +8,22 @@ import pandas as pd
 from data.cache import get_or_load_parquet_data
 
 
+def records_match_study(records, selected_study):
+    """Reject delayed rows from a different comparison; allow older untagged callers."""
+    return all(row.get("_study_key", selected_study) == selected_study for row in (records or []))
+
+
+def clustering_for_study(clustering, selected_study):
+    if clustering and clustering.get("_study_key", selected_study) != selected_study:
+        return None
+    return clustering
+
+
+def scoped_clustering_result(result, selected_study):
+    payload, concepts = result
+    return ({**payload, "_study_key": selected_study}, concepts) if payload else result
+
+
 def scoped_study_key(selected_study: str, session_id: Optional[str]) -> str:
     """Build a per-session study key for state stores."""
     session_key = session_id or "anonymous-session"

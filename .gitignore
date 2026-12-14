@@ -8,6 +8,8 @@ inst/doc
 /Meta/
 .Renviron
 *.yml
+!/.github/workflows/*.yml
+!/.github/workflows/*.yaml
 *.html
 /tutorials/
 /news/
@@ -18,6 +20,7 @@ README.Rmd
 /cache/
 
 # Build and check artifacts
+/release-candidate/
 *.tar.gz
 *.Rcheck/
 ..Rcheck/

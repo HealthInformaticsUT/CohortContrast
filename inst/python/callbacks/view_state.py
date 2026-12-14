@@ -13,6 +13,21 @@ def register_view_state_callbacks(app) -> None:
     """Register callbacks that synchronize dashboard view selectors and labels."""
 
     @app.callback(
+        [Output("cluster-view-controls", "style"),
+         Output("cluster-view-selector-summary", "style"),
+         Output("cluster-view-selector-patient", "style")],
+        Input("data-mode-store", "data"),
+    )
+    def show_cluster_view_controls(data_mode):
+        """Show the persistent selector for this mode without replacing its state."""
+        container = {"display": "flex" if data_mode in ("patient", "summary") else "none",
+                     "alignItems": "center", "flexWrap": "wrap", "gap": "8px",
+                     "margin": "0 20px 12px", "color": "#59636A", "fontSize": "13px"}
+        return (container,
+                {"display": "inline-block" if data_mode == "summary" else "none"},
+                {"display": "inline-block" if data_mode == "patient" else "none"})
+
+    @app.callback(
         [Output("cluster-view-selector-summary", "options", allow_duplicate=True),
          Output("cluster-view-selector-patient", "options", allow_duplicate=True),
          Output("cluster-view-store", "data", allow_duplicate=True),
@@ -65,15 +80,26 @@ def register_view_state_callbacks(app) -> None:
         scope_values = current_divergence_scope if isinstance(current_divergence_scope, list) else []
         new_scope = [value for value in scope_values if value in valid_divergence_values]
 
-        return options, options, new_value, divergence_options, new_scope
+        # A new model already triggers the plot. Publishing the same selection
+        # starts another render through the selector/store feedback path.
+        store_value = no_update if current_value in valid_values else new_value
+        return options, options, store_value, divergence_options, new_scope
 
     @app.callback(
         Output("cluster-view-store", "data", allow_duplicate=True),
         [Input("cluster-view-selector-summary", "value"),
          Input("cluster-view-selector-patient", "value")],
+        [State("cluster-view-store", "data"),
+         State("cluster-view-selector-summary", "options"),
+         State("cluster-view-selector-patient", "options")],
         prevent_initial_call=True
     )
-    def sync_cluster_view_to_store(summary_value: Optional[str], patient_value: Optional[str]) -> str:
+    def sync_cluster_view_to_store(
+        summary_value: Optional[str], patient_value: Optional[str],
+        current_value: Optional[str] = None,
+        summary_options: Optional[List[Dict]] = None,
+        patient_options: Optional[List[Dict]] = None,
+    ) -> str:
         # Pick the value from the selector that actually triggered.
         # Without this, the hidden selector (often "all") can overwrite the
         # visible selector and snap the view back to "All".
@@ -83,15 +109,24 @@ def register_view_state_callbacks(app) -> None:
             triggered_id = ctx.triggered[0]["prop_id"].split(".")[0]
 
         if triggered_id == "cluster-view-selector-patient" and patient_value is not None:
-            return patient_value
-        if triggered_id == "cluster-view-selector-summary" and summary_value is not None:
-            return summary_value
-
-        # Fallback when trigger metadata is unavailable
-        if patient_value not in (None, "all") and summary_value in (None, "all"):
-            return patient_value
-        selected_value = summary_value if summary_value is not None else patient_value
-        return selected_value if selected_value else "all"
+            selected_value, available = patient_value, patient_options
+        elif triggered_id == "cluster-view-selector-summary" and summary_value is not None:
+            selected_value, available = summary_value, summary_options
+        else:
+            # Preserve the legacy choice when trigger metadata is unavailable.
+            selected_value = (patient_value if patient_value not in (None, "all")
+                              and summary_value in (None, "all") else
+                              summary_value if summary_value is not None else patient_value)
+            available = list(summary_options or []) + list(patient_options or [])
+        selected_value = selected_value if selected_value else "all"
+        valid_values = {"all"}
+        for option in available or []:
+            value = option.get("value") if isinstance(option, dict) else option
+            if isinstance(value, str):
+                valid_values.add(value)
+        if selected_value == current_value and selected_value in valid_values:
+            return no_update
+        return selected_value
 
     @app.callback(
         [Output("cluster-view-selector-summary", "value", allow_duplicate=True),
@@ -111,6 +146,13 @@ def register_view_state_callbacks(app) -> None:
     def update_silhouette_display(clustering_results: Optional[Dict]) -> str:
         if not clustering_results:
             return ""
+
+        status = clustering_results.get("_clustering_status")
+        if status == "recluster_required":
+            return "| Use Recluster to create patient clusters for this view."
+        if status == "assignments_preserved":
+            count = clustering_results.get("optimal_cluster_count", 0)
+            return f"| {count} clusters | Assignments retained; use Recluster to fit again."
 
         silhouette_score = clustering_results.get("best_silhouette_score")
         optimal_k = clustering_results.get("optimal_cluster_count", 0)
@@ -264,24 +306,3 @@ def register_view_state_callbacks(app) -> None:
         # while updating the visible domain selection from the current checkboxes.
         merged = (previous - visible_domains) | visible_selected
         return sorted(merged)
-
-    @app.callback(
-        Output("composite-plot-container", "style", allow_duplicate=True),
-        Input("main-tabs", "value"),
-        State("composite-plot", "figure"),
-        prevent_initial_call=True
-    )
-    def update_container_style_on_tab_change(tab_value: str, plot_figure: Optional[Dict]) -> Dict:
-        if tab_value == "dashboard" and plot_figure:
-            plot_height = plot_figure.get("layout", {}).get("height", 400)
-            if plot_height:
-                container_chrome_height = 320
-                container_min_height = int(plot_height) + container_chrome_height
-                return {
-                    "width": "100%",
-                    "marginBottom": "60px",
-                    "overflow": "visible",
-                    "height": "auto",
-                    "minHeight": f"{container_min_height}px",
-                }
-        return no_update

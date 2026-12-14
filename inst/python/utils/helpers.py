@@ -42,6 +42,61 @@ def safe_float(value, default=None):
         return default
 
 
+def get_percentage_axis_config(
+    range_min: Optional[float],
+    range_max: Optional[float],
+    *,
+    tight_tick_count: int = 4,
+) -> Dict:
+    """Return Plotly x-axis config for percentage axes.
+
+    For very tight ranges, whole-percent formatting can collapse distinct tick
+    positions into duplicate labels like ``99% 99% 100% 100%``. In those cases
+    we switch to explicitly positioned ticks with decimal precision.
+    """
+    if range_min is None or range_max is None:
+        return {"tickformat": ".0%"}
+
+    try:
+        min_value = float(range_min)
+        max_value = float(range_max)
+    except (TypeError, ValueError):
+        return {"tickformat": ".0%"}
+
+    if not np.isfinite(min_value) or not np.isfinite(max_value):
+        return {"tickformat": ".0%"}
+
+    if max_value < min_value:
+        min_value, max_value = max_value, min_value
+
+    span = max_value - min_value
+    if span <= 0:
+        return {
+            "tickmode": "array",
+            "tickvals": [round(min_value, 6)],
+            "ticktext": [f"{min_value * 100:.1f}%"],
+        }
+
+    intervals = max(1, tight_tick_count - 1)
+    percent_step = (span * 100.0) / intervals
+    if percent_step >= 1.0:
+        return {"tickformat": ".0%"}
+
+    tick_values = np.linspace(min_value, max_value, tight_tick_count)
+    decimals = 1
+    while decimals <= 4:
+        tick_labels = [f"{tick * 100:.{decimals}f}%" for tick in tick_values]
+        if len(set(tick_labels)) == len(tick_labels):
+            break
+        decimals += 1
+
+    return {
+        "tickmode": "array",
+        "tickvals": [round(float(tick), 6) for tick in tick_values],
+        "ticktext": [f"{tick * 100:.{decimals}f}%" for tick in tick_values],
+    }
+
+
 # =============================================================================
 # Empty Figure Helpers
 # =============================================================================
@@ -86,14 +141,7 @@ def create_empty_figure_with_style(
         Tuple of (empty figure, container style dict)
     """
     fig = create_empty_figure(message)
-    container_chrome_height = 320
-    container_style = {
-        "width": "100%",
-        "marginBottom": "60px",
-        "overflow": "visible",
-        "height": "auto",
-        "minHeight": f"{int(height) + container_chrome_height}px",
-    }
+    container_style = get_default_container_style(height)
     return fig, container_style
 
 
@@ -107,13 +155,15 @@ def get_default_container_style(height: int = 400) -> Dict:
     Returns:
         Container style dictionary
     """
-    container_chrome_height = 320
     return {
         "width": "100%",
-        "marginBottom": "60px",
-        "overflow": "visible",
+        "maxWidth": "100%",
+        "marginBottom": "20px",
+        "overflowX": "auto",
+        "overflowY": "visible",
         "height": "auto",
-        "minHeight": f"{int(height) + container_chrome_height}px",
+        "minHeight": "0",
+        "boxSizing": "border-box",
     }
 
 
@@ -195,150 +245,146 @@ def filter_concepts_by_cluster_prevalence(
     return filtered
 
 
+def _sd_cluster_label(value):
+    if value is None or pd.isna(value):
+        return None
+    label = normalize_concept_id(value).strip()
+    if not label:
+        return None
+    if label.isdigit():
+        return f"C{int(label)}"
+    if label.upper().startswith("C") and label[1:].isdigit():
+        return f"C{int(label[1:])}"
+    return label
+
+
+def _sd_row(row, *, reference=False):
+    """Normalize aliases without losing public occurrence or clinical scope."""
+    from data.occurrences import concept_row_key, row_occurrence
+
+    canonical = dict(row)
+    for name, aliases in {
+        "CONCEPT_ID": ("CONCEPT_ID", "concept_id", "_concept_id"),
+        "ABSTRACTION_LEVEL": ("ABSTRACTION_LEVEL", "abstraction_level"),
+        "HERITAGE": ("HERITAGE", "heritage"),
+    }.items():
+        canonical[name] = next((row.get(alias) for alias in aliases
+                                if row.get(alias) is not None and pd.notna(row.get(alias))), None)
+    if reference and canonical["ABSTRACTION_LEVEL"] is None:
+        canonical["ABSTRACTION_LEVEL"] = -1
+    flag = row.get("IS_ORDINAL", row.get("is_ordinal", False))
+    ordinal = (flag.strip().lower() in {"true", "1", "yes", "y"} if isinstance(flag, str)
+               else bool(flag) if flag is not None and pd.notna(flag) else False)
+    original = row.get("ORIGINAL_CONCEPT_ID", row.get("original_concept_id"))
+    if ordinal and original is not None and pd.notna(original):
+        canonical["CONCEPT_ID"] = original
+    key = concept_row_key(canonical)
+    # An explicitly derived row with no valid public rank cannot stand in for All.
+    if ordinal and row_occurrence(canonical) is None:
+        return None, ordinal
+    return key, ordinal
+
+
+def _sd_resolve_scope(key, references):
+    if key is None or key[0] is None:
+        return None
+    matches = [candidate for candidate in references
+               if candidate[0] == key[0] and candidate[3] == key[3]
+               and all(left is None or right is None or left == right
+                       for left, right in zip(key[1:3], candidate[1:3]))]
+    result = list(key)
+    for index in (1, 2):
+        if result[index] is None:
+            known = {candidate[index] for candidate in matches if candidate[index] is not None}
+            if len(known) > 1:
+                return None
+            if known:
+                result[index] = next(iter(known))
+                matches = [candidate for candidate in matches
+                           if candidate[index] is None or candidate[index] == result[index]]
+    return tuple(result)
+
+
 def filter_top_n_concepts_by_sd(
     concepts: List[Dict],
     clustering_summary_matrix: pd.DataFrame,
     top_n: int,
     selected_clusters: Optional[List[str]] = None,
+    reference_concepts: Optional[List[Dict]] = None,
 ) -> List[Dict]:
+    """Select up to N main rows by population SD of stored cluster prevalences.
+
+    Concept, domain, abstraction level and public occurrence form one row key.
+    A complete finite vector over at least two clusters is required. Identical
+    repeated estimates do not add weight; conflicting estimates are unavailable.
+    Zero SD is valid and fills remaining slots after positive scores. Ties keep
+    input order. Fewer than two valid selected clusters falls back to all.
     """
-    Filter to top N concepts with highest standard deviation of prevalence across clusters.
-    Only includes main concepts (excludes ordinals).
-    
-    Args:
-        concepts: List of concept dictionaries
-        clustering_summary_matrix: DataFrame with concept/cluster/prevalence columns
-        top_n: Number of top concepts to keep (0 means no filtering)
-        selected_clusters: Optional list of cluster labels (e.g., ["C1", "C4"]).
-            If fewer than two valid clusters are supplied, all clusters are used.
-        
-    Returns:
-        Filtered list of concepts (top N by SD, or all if top_n=0)
-    """
-    if top_n <= 0 or clustering_summary_matrix is None or clustering_summary_matrix.empty:
+    if top_n <= 0:
         return concepts
+    top_n = int(top_n)
+    if clustering_summary_matrix is None or clustering_summary_matrix.empty:
+        return []
+    matrix = clustering_summary_matrix
+    prevalence_col = next((column for column in ("prevalence", "PREVALENCE") if column in matrix), None)
+    cluster_col = next((column for column in ("cluster", "CLUSTER") if column in matrix), None)
+    if prevalence_col is None or cluster_col is None:
+        return []
 
-    concept_id_col = (
-        "CONCEPT_ID" if "CONCEPT_ID" in clustering_summary_matrix.columns else (
-            "concept_id" if "concept_id" in clustering_summary_matrix.columns else None
-        )
-    )
-    prevalence_col = (
-        "prevalence" if "prevalence" in clustering_summary_matrix.columns else (
-            "PREVALENCE" if "PREVALENCE" in clustering_summary_matrix.columns else None
-        )
-    )
-    cluster_col = (
-        "cluster" if "cluster" in clustering_summary_matrix.columns else (
-            "CLUSTER" if "CLUSTER" in clustering_summary_matrix.columns else None
-        )
-    )
-    if concept_id_col is None or prevalence_col is None:
-        return concepts
+    sources = []
+    for row in matrix.to_dict("records"):
+        key, _ = _sd_row(row)
+        cluster = _sd_cluster_label(row.get(cluster_col))
+        if key is not None and key[0] is not None and cluster is not None:
+            sources.append((key, cluster, row.get(prevalence_col)))
+    available_clusters = {cluster for _, cluster, _ in sources}
+    requested = {_sd_cluster_label(cluster) for cluster in (selected_clusters or [])}
+    selected = requested & available_clusters
+    clusters = sorted(selected if len(selected) >= 2 else available_clusters)
+    if len(clusters) < 2:
+        return []
 
-    summary_matrix = clustering_summary_matrix.copy()
-    summary_matrix["__concept_norm"] = (
-        summary_matrix[concept_id_col].astype(str).str.replace(".0", "", regex=False)
-    )
-
-    # Scope SD calculations to a selected cluster subset when at least two clusters are provided.
-    selected_cluster_set = {
-        str(cluster).strip() for cluster in (selected_clusters or []) if str(cluster).strip()
-    }
-    use_selected_cluster_scope = len(selected_cluster_set) >= 2
-    
-    # Filter out ordinals - only keep main concepts
-    main_concepts = [c for c in concepts if not c.get("IS_ORDINAL", False)]
-    
-    if not main_concepts:
-        return concepts
-    
-    # Calculate SD of prevalence across clusters for each main concept
-    concept_sd_map = {}
-    
-    for concept in main_concepts:
-        concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-        if not concept_id:
+    references = [_sd_row(row, reference=True)[0] for row in
+                  (reference_concepts if reference_concepts is not None else concepts)]
+    references = {key for key in references if key is not None}
+    scope = {}
+    for key in references | {key for key, _, _ in sources}:
+        scope.setdefault((key[0], key[3]), set()).add(key)
+    entries = {}
+    for raw_key, cluster, value in sources:
+        key = _sd_resolve_scope(raw_key, scope.get((raw_key[0], raw_key[3]), ()))
+        if key is None:
             continue
-        
-        # Normalize concept ID for matching
-        norm_id = normalize_concept_id(concept_id)
-        norm_id_str = str(norm_id).replace('.0', '')
-        
-        # Get all prevalence values for this concept across clusters
-        # Try multiple matching strategies
-        concept_rows = summary_matrix[summary_matrix["__concept_norm"] == norm_id_str]
-        
-        # Strategy 2: If no match, try with original concept_id
-        if concept_rows.empty:
-            concept_id_str = str(concept_id).replace('.0', '')
-            concept_rows = summary_matrix[summary_matrix["__concept_norm"] == concept_id_str]
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = None
+        if value is not None and (not np.isfinite(value) or not 0 <= value <= 1):
+            value = None
+        identity = key, cluster
+        if identity not in entries:
+            entries[identity] = value
+        elif entries[identity] != value:
+            entries[identity] = None
 
-        # If cluster scope is selected, only use prevalence rows from those clusters.
-        if use_selected_cluster_scope and cluster_col and not concept_rows.empty:
-            concept_rows = concept_rows[
-                concept_rows[cluster_col].astype(str).isin(selected_cluster_set)
-            ]
-        
-        if not concept_rows.empty:
-            # Get prevalence values across all clusters
-            prevalences = pd.to_numeric(concept_rows[prevalence_col], errors="coerce").dropna().tolist()
-            if len(prevalences) > 1:
-                # Calculate standard deviation
-                sd = float(np.std(prevalences))
-                concept_sd_map[concept_id] = sd
-            elif len(prevalences) == 1:
-                # Only one cluster, SD is 0
-                concept_sd_map[concept_id] = 0.0
-    
-    if not concept_sd_map:
-        return concepts
-    
-    # Sort by SD (descending) and get top N
-    sorted_concepts = sorted(concept_sd_map.items(), key=lambda x: x[1], reverse=True)
-    top_n_concept_ids = {cid for cid, _ in sorted_concepts[:top_n]}
-    
-    # Create a set with normalized IDs for robust matching
-    top_n_concept_ids_normalized = set()
-    for cid in top_n_concept_ids:
-        top_n_concept_ids_normalized.add(cid)
-        top_n_concept_ids_normalized.add(normalize_concept_id(cid))
-        top_n_concept_ids_normalized.add(str(cid))
-        top_n_concept_ids_normalized.add(str(cid).replace('.0', ''))
-    
-    # Filter concepts to only those in top N
-    filtered = []
-    for concept in main_concepts:
-        concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-        if concept_id:
-            norm_id = normalize_concept_id(concept_id)
-            norm_id_str = str(norm_id).replace('.0', '')
-            concept_id_str = str(concept_id).replace('.0', '')
-            
-            if (concept_id in top_n_concept_ids_normalized or 
-                norm_id in top_n_concept_ids_normalized or
-                str(concept_id) in top_n_concept_ids_normalized or
-                norm_id_str in top_n_concept_ids_normalized or
-                concept_id_str in top_n_concept_ids_normalized):
-                filtered.append(concept)
-    
-    # Also keep ordinals if their parent concept is in the filtered list
-    # (ordinals should follow their parent concepts)
-    filtered_main_ids = {normalize_concept_id(c.get("_concept_id") or c.get("CONCEPT_ID")) 
-                         for c in filtered}
-    filtered_main_ids_str = {str(cid).replace('.0', '') for cid in filtered_main_ids}
-    
-    for concept in concepts:
-        if concept.get("IS_ORDINAL", False):
-            # Check if parent concept is in filtered list
-            original_id = concept.get("ORIGINAL_CONCEPT_ID") or concept.get("CONCEPT_ID")
-            if original_id:
-                norm_original_id = normalize_concept_id(original_id)
-                norm_original_id_str = str(norm_original_id).replace('.0', '')
-                if norm_original_id in filtered_main_ids or norm_original_id_str in filtered_main_ids_str:
-                    filtered.append(concept)
-    
-    return filtered
+    scored = []
+    seen = set()
+    for row in concepts:
+        original_key, ordinal = _sd_row(row, reference=True)
+        if ordinal or original_key is None or original_key in seen:
+            continue
+        seen.add(original_key)
+        key = _sd_resolve_scope(original_key, scope.get((original_key[0], original_key[3]), ()))
+        values = [entries.get((key, cluster)) for cluster in clusters] if key is not None else []
+        if not values or any(value is None for value in values):
+            continue
+        # Center on an observed value first: identical fractions must have true
+        # SD zero, without floating-point noise from their calculated mean.
+        values = np.asarray(values, dtype=float)
+        score = float(np.std(values - values[0], ddof=0))
+        scored.append((original_key, row, score))
+    selected_keys = {key for key, _, _ in sorted(scored, key=lambda entry: entry[2], reverse=True)[:top_n]}
+    return [row for key, row, _ in scored if key in selected_keys]
 
 
 # =============================================================================
@@ -644,18 +690,12 @@ def is_ordinal_concept(row: Dict) -> bool:
     Returns:
         True if the concept is an ordinal (1st, 2nd, etc. occurrence)
     """
-    # Check IS_ORDINAL flag robustly (handle booleans, strings, and NaN-like values).
-    is_ordinal_flag = row.get("IS_ORDINAL", False)
-    if isinstance(is_ordinal_flag, str):
-        normalized_flag = is_ordinal_flag.strip().lower()
-        if normalized_flag in {"true", "1", "yes", "y"}:
-            return True
-    else:
-        try:
-            if pd.notna(is_ordinal_flag) and bool(is_ordinal_flag):
-                return True
-        except (TypeError, ValueError):
-            pass
+    # Global selected occurrences are main rows; the flag is view context.
+    if "IS_ORDINAL" in row:
+        value = row.get("IS_ORDINAL")
+        if isinstance(value, str):
+            return value.strip().lower() in {"true", "1", "yes", "y"}
+        return bool(value) if value is not None and pd.notna(value) else False
 
     # Check ORDINAL safely (NaN/empty should not be treated as ordinal).
     ordinal = row.get("ORDINAL")

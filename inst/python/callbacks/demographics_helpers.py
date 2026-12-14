@@ -1,6 +1,8 @@
 """Helpers for demographics callbacks in summary and patient modes."""
 
 from typing import Dict, List, Optional, Tuple
+import json
+import math
 
 import numpy as np
 import pandas as pd
@@ -8,7 +10,8 @@ import plotly.graph_objects as go
 from dash import html
 
 from data.loader import load_clustering_file
-from utils.helpers import get_unique_occurrences, normalize_concept_id_series, safe_float
+from data.occurrences import concept_row_key, row_occurrence
+from utils.helpers import get_unique_occurrences, normalize_concept_id, normalize_concept_id_series, safe_float
 
 
 _TARGET_COHORT_LABELS = {"target", "2"}
@@ -26,6 +29,124 @@ def _safe_int(value, default=None):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _patient_key(value):
+    """Normalize join copies without floating-point conversion or opaque-ID loss."""
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        return None
+    if isinstance(value, str):
+        # A literal opaque id ending in '.0' remains a different patient.
+        if not (value.endswith(".0") and value[:-2].lstrip("+-").isdigit()):
+            return value or None
+    if isinstance(value, (float, np.floating)) and not np.isfinite(value):
+        return None
+    return normalize_concept_id(value) or None
+
+
+def _released_population(value):
+    """Accept only an explicitly released, nonnegative whole population."""
+    if isinstance(value, (bool, np.bool_)):
+        return None
+    try:
+        number = float(value)
+        return int(number) if math.isfinite(number) and number >= 0 and number.is_integer() else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _demographics_population(context: Dict, cluster_view: str) -> Optional[int]:
+    """Read population totals, never reconstruct them from concept support."""
+    if cluster_view == "overall":
+        demo = context.get("demo", {})
+        if "target_patients" in demo:
+            return _released_population(demo["target_patients"])
+        return _released_population(context.get("metadata", {}).get("target_patients"))
+
+    table = context.get("cluster_summary_df", pd.DataFrame())
+    if isinstance(table, pd.DataFrame) and "cluster" in table:
+        selected = table.loc[table["cluster"].astype(str).eq(str(cluster_view))]
+        if not selected.empty and "total_cluster_patients" in selected:
+            totals = {_released_population(value) for value in selected["total_cluster_patients"]}
+            # Nulls and conflicting totals cannot establish this population.
+            return next(iter(totals)) if len(totals) == 1 else None
+    if ("cluster_metadata_k" in context
+            and context["cluster_metadata_k"] != context.get("k_value")):
+        return None
+    cluster = context.get("clusters", {}).get(str(cluster_view), {})
+    for field in ("patient_count", "n"):
+        if field in cluster:
+            return _released_population(cluster[field])
+    return None
+
+
+def _demographics_slider_marks(population: int) -> Dict:
+    if population <= 0:
+        return {0: "All"}
+    unit = max(1, 10 ** math.floor(math.log10(population)) / 20)
+    ticks = {0, population}
+    ticks.update(int(round(population * fraction / unit) * unit) for fraction in (.25, .5, .75))
+    return {value: ("All" if value == 0 else f"{value:,}")
+            for value in sorted(ticks) if 0 <= value <= population}
+
+
+def _demographics_threshold_state(
+    context: Dict, selected_study: Optional[str], preferences=None, *,
+    base_study=None, session_id=None, value=None, cluster_view=None, triggered=None,
+) -> Dict:
+    """Resolve automatic/manual support limits without losing a clamped request."""
+    preferences = preferences if isinstance(preferences, dict) else {}
+    if preferences.get("session_id") != session_id:
+        preferences = {}
+    stored_studies = preferences.get("studies", {})
+    stored_studies = stored_studies if isinstance(stored_studies, dict) else {}
+    studies = {str(key): dict(item) for key, item in stored_studies.items()
+               if isinstance(item, dict)}
+    logical_study = str(base_study or str(selected_study or "").split("/", 1)[0])
+    previous = studies.get(logical_study, {})
+    requested = _released_population(previous.get("requested"))
+    options = _build_cluster_view_options(context)
+    valid_views = {option["value"] for option in options}
+    requested_view = previous.get("cluster_view", "overall")
+    selected_view = requested_view
+    if selected_view not in valid_views:
+        selected_view = "overall"
+        # A None/stale model during loading cannot prove that a cluster vanished.
+        if context.get("clusters_ready", True):
+            requested_view = "overall"
+    rendered = preferences.get("rendered", {})
+    rendered = rendered if isinstance(rendered, dict) else {}
+    old_view = rendered.get("cluster_view", selected_view)
+    scope = [str(selected_study or ""), context.get("k_value"),
+             _demographics_population(context, old_view)]
+    same_scope = rendered.get("study") == logical_study and rendered.get("scope") == scope
+    triggered = set(triggered or ())
+    view_changed = (same_scope and "demographics-concept-cluster-view" in triggered
+                    and cluster_view in valid_views and cluster_view != rendered.get("cluster_view"))
+    if view_changed:
+        selected_view = cluster_view
+        requested_view = cluster_view
+    population = _demographics_population(context, selected_view)
+    maximum = population or 0
+    automatic = (maximum + 19) // 20
+    effective = min(requested, maximum) if requested is not None else automatic
+    incoming = _released_population(value)
+    if ("demographics-min-patient-slider" in triggered and not view_changed
+            and incoming is not None
+            and ((same_scope and incoming != rendered.get("value"))
+                 or (not rendered and incoming != effective))):
+        requested = incoming
+        effective = min(requested, maximum)
+    studies[logical_study] = dict(requested=requested, cluster_view=requested_view)
+    state = dict(version=1, session_id=session_id, studies=studies,
+                 rendered=dict(study=logical_study, cluster_view=selected_view, value=effective,
+                               scope=[str(selected_study or ""), context.get("k_value"), population]))
+    return dict(max=maximum, value=effective, marks=_demographics_slider_marks(maximum),
+                disabled=population is None or population == 0, population=population,
+                options=options, cluster_view=selected_view, state=state)
 
 
 def _create_demographics_message_figure(message: str) -> go.Figure:
@@ -93,8 +214,8 @@ def _get_target_control_counts(parquet_data: Dict) -> Tuple[int, int]:
         subject_col = "SUBJECT_ID" if "SUBJECT_ID" in data_initial.columns else ("PERSON_ID" if "PERSON_ID" in data_initial.columns else None)
         if cohort_col is not None and subject_col is not None:
             cohort_norm = cohort_col.astype(str).str.strip().str.lower()
-            target_n = int(data_initial.loc[cohort_norm.isin(_TARGET_COHORT_LABELS), subject_col].nunique())
-            control_n = int(data_initial.loc[cohort_norm.isin(_CONTROL_COHORT_LABELS), subject_col].nunique())
+            target_n = int(data_initial.loc[cohort_norm.isin(_TARGET_COHORT_LABELS), subject_col].map(_patient_key).nunique())
+            control_n = int(data_initial.loc[cohort_norm.isin(_CONTROL_COHORT_LABELS), subject_col].map(_patient_key).nunique())
             return target_n, control_n
     
     data_patients = parquet_data.get("data_patients", pd.DataFrame())
@@ -102,8 +223,8 @@ def _get_target_control_counts(parquet_data: Dict) -> Tuple[int, int]:
         cohort_col = data_patients.get("COHORT_DEFINITION_ID")
         if cohort_col is not None and "PERSON_ID" in data_patients.columns:
             cohort_norm = cohort_col.astype(str).str.strip().str.lower()
-            target_n = int(data_patients.loc[cohort_norm.isin(_TARGET_COHORT_LABELS), "PERSON_ID"].nunique())
-            control_n = int(data_patients.loc[cohort_norm.isin(_CONTROL_COHORT_LABELS), "PERSON_ID"].nunique())
+            target_n = int(data_patients.loc[cohort_norm.isin(_TARGET_COHORT_LABELS), "PERSON_ID"].map(_patient_key).nunique())
+            control_n = int(data_patients.loc[cohort_norm.isin(_CONTROL_COHORT_LABELS), "PERSON_ID"].map(_patient_key).nunique())
             return target_n, control_n
     
     return 0, 0
@@ -121,6 +242,9 @@ def _extract_target_rows(data_patients: pd.DataFrame) -> pd.DataFrame:
     
     if target_rows.empty:
         return pd.DataFrame()
+    if "PERSON_ID" in target_rows:
+        target_rows["PERSON_ID"] = target_rows["PERSON_ID"].map(_patient_key)
+        target_rows = target_rows.dropna(subset=["PERSON_ID"])
     
     if "CONCEPT_ID" in target_rows.columns:
         target_rows["CONCEPT_ID_NORM"] = normalize_concept_id_series(target_rows["CONCEPT_ID"])
@@ -163,7 +287,10 @@ def _build_patient_demographics_table(
     if not isinstance(data_person, pd.DataFrame) or data_person.empty or "PERSON_ID" not in data_person.columns:
         return pd.DataFrame(columns=["PERSON_ID", "AGE", "GENDER_CONCEPT_ID"])
     
-    person_demo = data_person[data_person["PERSON_ID"].isin(target_patient_ids)].copy()
+    person_demo = data_person.copy()
+    person_demo["PERSON_ID"] = person_demo["PERSON_ID"].map(_patient_key)
+    target_patient_ids = {_patient_key(value) for value in target_patient_ids} - {None}
+    person_demo = person_demo.loc[person_demo["PERSON_ID"].isin(target_patient_ids)].copy()
     if person_demo.empty:
         return pd.DataFrame(columns=["PERSON_ID", "AGE", "GENDER_CONCEPT_ID"])
     
@@ -180,6 +307,8 @@ def _build_patient_demographics_table(
             else:
                 target_initial = data_initial[["SUBJECT_ID", "COHORT_START_DATE"]].copy()
             if not target_initial.empty:
+                target_initial["SUBJECT_ID"] = target_initial["SUBJECT_ID"].map(_patient_key)
+                target_initial = target_initial.dropna(subset=["SUBJECT_ID"])
                 target_initial["COHORT_START_DATE"] = pd.to_datetime(target_initial["COHORT_START_DATE"], errors="coerce")
                 target_initial = target_initial.dropna(subset=["COHORT_START_DATE"])
                 target_initial = target_initial.sort_values("COHORT_START_DATE").drop_duplicates("SUBJECT_ID", keep="first")
@@ -399,9 +528,8 @@ def _extract_patient_assignments(clustering_results: Optional[Dict]) -> pd.DataF
         return pd.DataFrame(columns=["patient_id", "cluster"])
     
     assignments = assignments[["patient_id", "cluster"]].copy()
-    assignments["patient_id"] = pd.to_numeric(assignments["patient_id"], errors="coerce")
+    assignments["patient_id"] = assignments["patient_id"].map(_patient_key)
     assignments = assignments.dropna(subset=["patient_id", "cluster"])
-    assignments["patient_id"] = assignments["patient_id"].astype(int)
     assignments["cluster"] = assignments["cluster"].astype(str)
     assignments = assignments.drop_duplicates(["patient_id", "cluster"])
     return assignments
@@ -571,6 +699,13 @@ def _prepare_patient_base_demographics_context(parquet_data: Dict) -> Dict:
     target_n, control_n = _get_target_control_counts(parquet_data)
     target_rows = _extract_target_rows(data_patients)
     target_patient_ids = set(target_rows["PERSON_ID"].dropna().unique().tolist()) if "PERSON_ID" in target_rows.columns else set()
+    target_population_ids = set(target_patient_ids)
+    initial = parquet_data.get("data_initial", pd.DataFrame())
+    if isinstance(initial, pd.DataFrame) and "COHORT_DEFINITION_ID" in initial:
+        subject_col = "SUBJECT_ID" if "SUBJECT_ID" in initial else "PERSON_ID" if "PERSON_ID" in initial else None
+        if subject_col is not None:
+            roles = initial["COHORT_DEFINITION_ID"].astype(str).str.strip().str.lower()
+            target_population_ids = set(initial.loc[roles.isin(_TARGET_COHORT_LABELS), subject_col].map(_patient_key).dropna())
     
     person_demo = _build_patient_demographics_table(parquet_data, target_patient_ids)
     concept_name_lookup = _build_concept_name_lookup(parquet_data)
@@ -610,6 +745,7 @@ def _prepare_patient_base_demographics_context(parquet_data: Dict) -> Dict:
         "demo": demo,
         "overall": overall,
         "person_demo": person_demo,
+        "target_population_ids": target_population_ids,
         "concept_name_lookup": concept_name_lookup,
         "concept_pairs": concept_pairs,
         "ordinal_membership": ordinal_membership,
@@ -635,9 +771,8 @@ def _prepare_patient_demographics_context(
     
     assignments = _extract_patient_assignments(clustering_results)
     if not assignments.empty:
-        valid_patients = set(base.get("person_demo", pd.DataFrame()).get("PERSON_ID", pd.Series(dtype=int)).tolist())
-        if valid_patients:
-            assignments = assignments[assignments["patient_id"].isin(valid_patients)].copy()
+        valid_patients = base.get("target_population_ids", set())
+        assignments = assignments[assignments["patient_id"].isin(valid_patients)].copy()
     
     clusters = _build_patient_cluster_demographics(assignments, base.get("person_demo", pd.DataFrame()))
     cluster_summary_df = _build_cluster_concept_demographics(
@@ -661,6 +796,7 @@ def _prepare_patient_demographics_context(
         "ordinal_summaries": base.get("ordinal_summaries", pd.DataFrame()),
         "cluster_summary_df": cluster_summary_df if isinstance(cluster_summary_df, pd.DataFrame) else pd.DataFrame(),
         "k_value": k_value,
+        "clusters_ready": isinstance(clustering_results, dict),
         "silhouette": silhouette
     }
 
@@ -681,12 +817,14 @@ def _prepare_summary_demographics_context(
     ordinal_summaries = parquet_data.get("ordinal_summaries", pd.DataFrame())
     
     k_value, silhouette = _extract_active_k(metadata, clustering_results)
+    cluster_metadata_k = _extract_active_k(metadata, None)[0]
     
     # Use selected-k demographics when available; fall back to legacy best-k "clusters".
     if k_value is not None and isinstance(clusters_by_k, dict):
         selected_clusters = clusters_by_k.get(str(k_value))
         if isinstance(selected_clusters, dict) and selected_clusters:
             clusters = selected_clusters
+            cluster_metadata_k = k_value
     
     cluster_summary_df = pd.DataFrame()
     if k_value is not None:
@@ -709,6 +847,8 @@ def _prepare_summary_demographics_context(
         "ordinal_summaries": ordinal_summaries if isinstance(ordinal_summaries, pd.DataFrame) else pd.DataFrame(),
         "cluster_summary_df": cluster_summary_df if isinstance(cluster_summary_df, pd.DataFrame) else pd.DataFrame(),
         "k_value": k_value,
+        "cluster_metadata_k": cluster_metadata_k,
+        "clusters_ready": isinstance(clustering_results, dict),
         "silhouette": silhouette
     }
 
@@ -933,7 +1073,9 @@ def _build_cluster_view_options(context: Dict) -> List[Dict]:
     labels = set()
     
     clusters = context.get("clusters", {})
-    if isinstance(clusters, dict):
+    metadata_matches_k = ("cluster_metadata_k" not in context
+                          or context["cluster_metadata_k"] == context.get("k_value"))
+    if isinstance(clusters, dict) and metadata_matches_k:
         labels.update(str(c) for c in clusters.keys())
     
     cluster_summary_df = context.get("cluster_summary_df", pd.DataFrame())
@@ -953,7 +1095,7 @@ def _get_concept_source_dataframe(context: Dict, cluster_view: str) -> pd.DataFr
     
     cluster_summary_df = context.get("cluster_summary_df", pd.DataFrame()).copy()
     if cluster_summary_df.empty or "cluster" not in cluster_summary_df.columns:
-        return concept_df
+        return pd.DataFrame()
     
     source = cluster_summary_df[cluster_summary_df["cluster"].astype(str) == str(cluster_view)].copy()
     if "IS_ORDINAL" in source.columns:
@@ -1040,139 +1182,122 @@ def _build_demographics_concept_rows(
     return age_rows, sex_rows
 
 
+def _ordinal_progression_rows(context: Dict) -> pd.DataFrame:
+    """Normalize progression families without changing public clinical ids."""
+    table = context.get("ordinal_summaries", pd.DataFrame())
+    if not isinstance(table, pd.DataFrame) or table.empty:
+        return pd.DataFrame()
+    rows = []
+    for row in table.to_dict("records"):
+        occurrence = row_occurrence(row)
+        if occurrence is None:
+            continue
+        original = row.get("ORIGINAL_CONCEPT_ID")
+        if original is None or pd.isna(original):
+            original = row.get("CONCEPT_ID")
+        record = {**row, "CONCEPT_ID": original}
+        family = concept_row_key(record)[:3]
+        if family[0] is None:
+            continue
+        record.update(ORIGINAL_CONCEPT_ID=family[0], ORDINAL_NUM=occurrence,
+                      _family=family, _family_token="family:" + json.dumps(family, separators=(",", ":")))
+        rows.append(record)
+    return pd.DataFrame(rows)
+
+
 def _build_ordinal_dropdown_options(context: Dict) -> Tuple[List[Dict], Optional[str]]:
-    """Build ordinal concept dropdown options and default value."""
-    ordinal_df = context.get("ordinal_summaries", pd.DataFrame())
-    if ordinal_df.empty or "ORIGINAL_CONCEPT_ID" not in ordinal_df.columns:
+    """Offer separate, searchable concept families across available occurrences."""
+    working = _ordinal_progression_rows(context)
+    if working.empty:
         return [], None
-    
-    working = ordinal_df.copy()
-    if "patient_count" in working.columns:
-        working["patient_count_num"] = pd.to_numeric(working["patient_count"], errors="coerce").fillna(0)
-    else:
-        working["patient_count_num"] = 0
-    
-    if "CONCEPT_NAME" in working.columns:
-        concept_names = working["CONCEPT_NAME"].astype(str)
-    else:
-        concept_names = working["ORIGINAL_CONCEPT_ID"].astype(str).apply(lambda x: f"Concept {x}")
-    
-    working["concept_label"] = concept_names.str.replace(r"\s+\d+(st|nd|rd|th)$", "", regex=True)
-    
-    # Take highest patient_count row per ORIGINAL_CONCEPT_ID
-    representative = working.sort_values("patient_count_num", ascending=False).drop_duplicates("ORIGINAL_CONCEPT_ID")
-    representative = representative.sort_values("patient_count_num", ascending=False)
-    
+    working["patient_count_num"] = pd.to_numeric(
+        working.get("patient_count", pd.Series(np.nan, index=working.index)), errors="coerce")
+    representative = working.sort_values("patient_count_num", ascending=False, na_position="last").drop_duplicates("_family_token")
     options = []
-    for _, row in representative.iterrows():
-        original_id = str(row["ORIGINAL_CONCEPT_ID"])
-        label = row.get("concept_label") or f"Concept {original_id}"
-        n_value = int(row.get("patient_count_num", 0))
-        options.append({"label": f"{label} (n={n_value:,})", "value": original_id})
-    
-    default_value = options[0]["value"] if options else None
-    return options, default_value
+    for row in representative.to_dict("records"):
+        cid, level, heritage = row["_family"]
+        name = row.get("CONCEPT_NAME")
+        if name is None or pd.isna(name) or not str(name).strip():
+            name = f"Concept {cid}"
+        else:
+            import re
+            name = re.sub(r"\s+\d+(st|nd|rd|th)$", "", str(name))
+        count = row["patient_count_num"]
+        count_label = f"{int(count):,}" if pd.notna(count) and np.isfinite(count) and count >= 0 else "unavailable"
+        scope = f"{heritage or 'unknown domain'} / level {level if level is not None else 'unknown'}"
+        options.append({"label": f"{name} — {scope} (n={count_label})", "value": row["_family_token"]})
+    return options, options[0]["value"] if options else None
 
 
 def _create_ordinal_demographics_figures(
     context: Dict,
     selected_original_concept_id: Optional[str]
 ) -> Tuple[go.Figure, go.Figure]:
-    """Create ordinal progression charts for age and sex."""
-    ordinal_df = context.get("ordinal_summaries", pd.DataFrame())
+    """Plot exact clinical families against their public occurrence numbers."""
+    ordinal_df = _ordinal_progression_rows(context)
     overall_age = _safe_float(context.get("demo", {}).get("age_mean"))
-    
+
+    def unavailable(message):
+        return _create_demographics_message_figure(message), _create_demographics_message_figure(message)
+
     if ordinal_df.empty or selected_original_concept_id is None:
-        msg = "Select an ordinal concept to view progression."
-        return _create_demographics_message_figure(msg), _create_demographics_message_figure(msg)
-    
-    selected_df = ordinal_df[
-        ordinal_df["ORIGINAL_CONCEPT_ID"].astype(str) == str(selected_original_concept_id)
-    ].copy()
-    if selected_df.empty:
-        msg = "No ordinal summary rows for selected concept."
-        return _create_demographics_message_figure(msg), _create_demographics_message_figure(msg)
-    
-    selected_df["ORDINAL_NUM"] = pd.to_numeric(selected_df.get("ORDINAL"), errors="coerce")
-    selected_df = selected_df.dropna(subset=["ORDINAL_NUM"]).sort_values("ORDINAL_NUM")
-    
-    # Age progression figure
-    age_fig = go.Figure()
-    selected_df["AGE_MEAN_NUM"] = pd.to_numeric(selected_df.get("age_mean"), errors="coerce")
-    age_plot_df = selected_df.dropna(subset=["AGE_MEAN_NUM"])
-    if not age_plot_df.empty:
-        age_fig.add_trace(
-            go.Scatter(
-                x=age_plot_df["ORDINAL_NUM"],
-                y=age_plot_df["AGE_MEAN_NUM"],
-                mode="lines+markers+text",
-                text=[f"n={int(v):,}" if pd.notna(v) else "" for v in age_plot_df.get("patient_count", [])],
-                textposition="top center",
-                name="Mean age",
-                marker=dict(size=8, color="#1f77b4")
-            )
-        )
-        if overall_age is not None:
-            age_fig.add_hline(
-                y=overall_age,
-                line_dash="dash",
-                line_color="#888",
-                annotation_text=f"Overall mean age {overall_age:.1f}",
-                annotation_position="top left"
-            )
+        return unavailable("Select an ordinal concept to view progression.")
+    selected_value = str(selected_original_concept_id)
+    if selected_value.startswith("family:"):
+        selected_df = ordinal_df.loc[ordinal_df["_family_token"] == selected_value].copy()
     else:
-        age_fig = _create_demographics_message_figure("Age progression not available for selected concept.")
-    
-    if age_plot_df is not None and not age_plot_df.empty:
-        age_fig.update_layout(
-            title="<b>Ordinal Age Progression</b>",
-            height=320,
-            margin=dict(t=60, b=50, l=55, r=20),
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            xaxis_title="Ordinal occurrence",
-            yaxis_title="Mean age (years)"
-        )
+        # Legacy programmatic clients can select an id only when its scope is unique.
+        selected_cid = concept_row_key({"CONCEPT_ID": selected_value})[0]
+        selected_df = ordinal_df.loc[ordinal_df["ORIGINAL_CONCEPT_ID"] == selected_cid].copy()
+        if selected_df["_family_token"].nunique() > 1:
+            return unavailable("Select a concept with its domain and abstraction level to view progression.")
+    if selected_df.empty:
+        return unavailable("No ordinal summary rows for selected concept.")
+    # Repeated identical rows are harmless. Conflicting statistics at one rank
+    # cannot be combined into an invented estimate.
+    fields = [column for column in ("ORDINAL_NUM", "patient_count", "age_mean", "male_proportion",
+                                    "male_ci_low", "male_ci_high") if column in selected_df]
+    selected_df = selected_df.drop_duplicates(fields)
+    selected_df = selected_df.loc[~selected_df.duplicated("ORDINAL_NUM", keep=False)].sort_values("ORDINAL_NUM")
+    if selected_df.empty:
+        return unavailable("Conflicting ordinal summary rows for selected concept.")
+
+    age_fig = go.Figure()
+    selected_df["AGE_MEAN_NUM"] = pd.to_numeric(
+        selected_df.get("age_mean", pd.Series(np.nan, index=selected_df.index)), errors="coerce")
+    age_plot_df = selected_df.loc[np.isfinite(selected_df["AGE_MEAN_NUM"])].copy()
+    if not age_plot_df.empty:
+        counts = age_plot_df.get("patient_count", pd.Series(np.nan, index=age_plot_df.index))
+        age_fig.add_trace(go.Scatter(
+            x=age_plot_df["ORDINAL_NUM"], y=age_plot_df["AGE_MEAN_NUM"], mode="lines+markers+text",
+            text=[f"n={int(value):,}" if pd.notna(value) and np.isfinite(value) else "" for value in counts],
+            textposition="top center", name="Mean age", marker=dict(size=8, color="#1f77b4")))
+        if overall_age is not None:
+            age_fig.add_hline(y=overall_age, line_dash="dash", line_color="#888",
+                             annotation_text=f"Overall mean age {overall_age:.1f}", annotation_position="top left")
+        age_fig.update_layout(title="<b>Ordinal Age Progression</b>", height=320,
+            margin=dict(t=60, b=50, l=55, r=20), plot_bgcolor="white", paper_bgcolor="white",
+            xaxis_title="Ordinal occurrence", yaxis_title="Mean age (years)")
         age_fig.update_xaxes(dtick=1, gridcolor="#f3f3f3", autorange=True)
         age_fig.update_yaxes(gridcolor="#eee", autorange=True)
-    
-    # Sex progression figure
-    sex_fig = go.Figure()
-    selected_df["MALE_PROP_NUM"] = pd.to_numeric(selected_df.get("male_proportion"), errors="coerce")
-    sex_plot_df = selected_df.dropna(subset=["MALE_PROP_NUM"])
-    if not sex_plot_df.empty:
-        sex_fig.add_trace(
-            go.Scatter(
-                x=sex_plot_df["ORDINAL_NUM"],
-                y=sex_plot_df["MALE_PROP_NUM"] * 100,
-                mode="lines+markers",
-                name="Male %",
-                marker=dict(size=7, color="#2c3e50")
-            )
-        )
-        sex_fig.add_trace(
-            go.Scatter(
-                x=sex_plot_df["ORDINAL_NUM"],
-                y=(1 - sex_plot_df["MALE_PROP_NUM"]) * 100,
-                mode="lines+markers",
-                name="Female %",
-                marker=dict(size=7, color="#9ecae1")
-            )
-        )
-        sex_fig.update_layout(
-            title="<b>Ordinal Sex Progression</b>",
-            height=320,
-            margin=dict(t=60, b=50, l=55, r=20),
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            xaxis_title="Ordinal occurrence",
-            yaxis_title="Percentage (%)",
-            yaxis=dict(autorange=True),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0)
-        )
+    else:
+        age_fig = _create_demographics_message_figure("Age progression not available for selected concept.")
+
+    selected_df["MALE_PROP_NUM"] = pd.to_numeric(
+        selected_df.get("male_proportion", pd.Series(np.nan, index=selected_df.index)), errors="coerce")
+    sex_plot_df = selected_df.loc[np.isfinite(selected_df["MALE_PROP_NUM"])].copy()
+    if sex_plot_df.empty:
+        sex_fig = _create_demographics_message_figure("Sex progression not available for selected concept.")
+    else:
+        sex_fig = go.Figure()
+        sex_fig.add_trace(go.Scatter(x=sex_plot_df["ORDINAL_NUM"], y=sex_plot_df["MALE_PROP_NUM"] * 100,
+            mode="lines+markers", name="Male %", marker=dict(size=7, color="#2c3e50")))
+        sex_fig.add_trace(go.Scatter(x=sex_plot_df["ORDINAL_NUM"], y=(1 - sex_plot_df["MALE_PROP_NUM"]) * 100,
+            mode="lines+markers", name="Female %", marker=dict(size=7, color="#9ecae1")))
+        sex_fig.update_layout(title="<b>Ordinal Sex Progression</b>", height=320,
+            margin=dict(t=60, b=50, l=55, r=20), plot_bgcolor="white", paper_bgcolor="white",
+            xaxis_title="Ordinal occurrence", yaxis_title="Percentage (%)", yaxis=dict(autorange=True),
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0))
         sex_fig.update_xaxes(dtick=1, gridcolor="#f3f3f3", autorange=True)
         sex_fig.update_yaxes(gridcolor="#eee", autorange=True)
-    else:
-        sex_fig = _create_demographics_message_figure("Sex progression not available for selected concept.")
-    
     return age_fig, sex_fig

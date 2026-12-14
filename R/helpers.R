@@ -43,12 +43,14 @@ buildStudyMetadata <- function(object, studyName = NULL) {
     dplyr::filter(.data$CHI2Y == TRUE & .data$ABSTRACTION_LEVEL == -1)
   chi2y_significant_count <- nrow(chi2y_significant)
   # Prepare the metadata summary data frame
-  list(
+  metadata <- list(
     study = if(is.null(studyName)) object$config$complName else studyName,
     target_patients = rows_target,
     control_patients = rows_control,
     chi2y_count = chi2y_significant_count
   )
+  if (length(timeOriginSettings(object))) metadata$time_origin_days <- studyTimeOriginDays(object)
+  metadata
 }
 
 #' Save study metadata to CSV
@@ -137,7 +139,8 @@ writeStudyStateArtifacts <- function(data, studyPath, studyName = NULL) {
     selectedFeaturesPrepared <- prepareForNanoparquet(selectedFeatureData$selectedFeatures)
     nanoparquet::write_parquet(
       selectedFeaturesPrepared,
-      file.path(studyPath, "selected_features.parquet")
+      file.path(studyPath, "selected_features.parquet"),
+      encoding = featureTimingParquetEncoding(selectedFeaturesPrepared, "selected_features")
     )
   }
 
@@ -174,12 +177,6 @@ getParquetComponents <- function() {
 
 #' @keywords internal
 prepareForNanoparquet <- function(df) {
-  # Check if any column is integer64 and load bit64 if needed
-  hasInteger64 <- any(vapply(df, inherits, logical(1), "integer64"))
-  if (hasInteger64 && requireNamespace("bit64", quietly = TRUE) && !isNamespaceLoaded("bit64")) {
-    loadNamespace("bit64")
-  }
-
   for (colName in names(df)) {
     col <- df[[colName]]
 
@@ -194,17 +191,29 @@ prepareForNanoparquet <- function(df) {
       next
     }
 
-    # nanoparquet does not reliably handle integer64 columns
+    # Decimal strings retain all 64 bits, including IDs above 2^53.
     if (inherits(col, "integer64")) {
-      if (isNamespaceLoaded("bit64")) {
-        df[[colName]] <- bit64::as.double.integer64(col)
-      } else {
-        df[[colName]] <- as.numeric(as.character(col))
+      if (!requireNamespace("bit64", quietly = TRUE)) {
+        stop("Package 'bit64' is required to save integer64 columns without losing precision.",
+             call. = FALSE)
       }
+      df[[colName]] <- as.character(col)
     }
   }
 
   df
+}
+
+# Aggregate timing strings can span many data pages. Explicit dictionary
+# encoding avoids malformed trailing PLAIN pages written by nanoparquet 0.4.3.
+# Patient event tables retain their existing encoding and representation.
+featureTimingParquetEncoding <- function(table, component) {
+  component <- sub("\\.parquet$", "", basename(component))
+  if (component %in% c("data_features", "selected_features") &&
+      "TIME_TO_EVENT" %in% names(table) && is.character(table$TIME_TO_EVENT)) {
+    return(c(TIME_TO_EVENT = "RLE_DICTIONARY"))
+  }
+  NULL
 }
 
 #' @keywords internal
@@ -244,7 +253,8 @@ writeParquetComponents <- function(data, outputDir, verbose = FALSE) {
 
     parquetPath <- file.path(outputDir, paste0(component, ".parquet"))
     dfPrepared <- prepareForNanoparquet(df)
-    nanoparquet::write_parquet(dfPrepared, parquetPath)
+    nanoparquet::write_parquet(dfPrepared, parquetPath,
+      encoding = featureTimingParquetEncoding(dfPrepared, component))
     written <- c(written, parquetPath)
 
     if (isTRUE(verbose)) {
@@ -348,6 +358,11 @@ createCohortContrastObject <- function(data) {
     config = data$config
   )
 
+  for (field in c("schemaVersion", "target", "comparisons", "activeComparison", "concept_log",
+                  "revision", "comparisonSource", "occurrenceMode", "timeOriginDays")) {
+    if (field %in% names(data)) obj[field] <- data[field]
+  }
+
   # Set the class
   class(obj) <- "CohortContrastObject"
 
@@ -356,58 +371,52 @@ createCohortContrastObject <- function(data) {
 
 #' @export
 print.CohortContrastObject <- function(x, ...) {
-  cat("CohortContrastObject:\n\n")
-
-  if (!is.null(x$data_patients)) {
-    cat("data_patients (Data Frame): A dataframe with person-level data, data about concepts imported from CDM\n")
-    print(utils::head(x$data_patients))
-    cat("\n---\n")
+  studyName <- if (is.list(x$config)) x$config$complName else NULL
+  if (length(studyName) != 1L || is.na(studyName) || !nzchar(studyName)) {
+    studyName <- "unnamed study"
   }
 
-  if (!is.null(x$data_initial)) {
-    cat("data_initial (Data Frame): Cohort table for target and control patients\n")
-    print(utils::head(x$data_initial))
-    cat("\n---\n")
-  }
-
-  if (!is.null(x$data_person)) {
-    cat("data_person (Data Frame): Subjects' demographic data from CDM\n")
-    print(utils::head(x$data_person))
-    cat("\n---\n")
-  }
-
-  if (!is.null(x$data_features)) {
-    cat("data_features (Data Frame): Feature level data about concepts imported from CDM\n")
-    print(utils::head(x$data_features))
-    cat("\n---\n")
-  }
-
-  selectedFeatureData <- x$selectedFeatureData
-  if (is.null(selectedFeatureData) && !is.null(x$trajectoryDataList)) {
-    selectedFeatureData <- x$trajectoryDataList
-  }
-
-  if (!is.null(selectedFeatureData)) {
-    cat("selectedFeatureData (List): Feature selection outputs from the workflow\n")
-    for (name in names(selectedFeatureData)) {
-      cat(paste0(name, ":\n"))
-
-      item <- selectedFeatureData[[name]]
-
-      if (name == "selectedFeatureNames") {
-        cat("  Selected Feature Names (Character Vector):\n")
-        print(item)
-      } else if (name == "selectedFeatureIds") {
-        cat("  Selected Feature IDs (Integer Vector):\n")
-        print(item)
-     }
-       else if (name == "selectedFeatures") {
-        cat("  Selected Features (Data Frame):\n")
-        print(utils::head(item))
-      }
-      cat("\n---\n")
+  countDistinct <- function(values) length(unique(values[!is.na(values)]))
+  countPatients <- function(labels) {
+    cohort <- x$data_initial
+    if (!is.data.frame(cohort) ||
+        !all(c("COHORT_DEFINITION_ID", "SUBJECT_ID") %in% names(cohort))) {
+      return("unknown")
     }
+    countDistinct(cohort$SUBJECT_ID[as.character(cohort$COHORT_DEFINITION_ID) %in% labels])
   }
+  available <- if (is.data.frame(x$data_features) && "CONCEPT_ID" %in% names(x$data_features)) {
+    countDistinct(x$data_features$CONCEPT_ID)
+  } else {
+    "unknown"
+  }
+  selection <- x$selectedFeatureData
+  if (is.null(selection)) selection <- x$trajectoryDataList
+  selected <- if (is.list(selection) && "selectedFeatureIds" %in% names(selection)) {
+    countDistinct(selection$selectedFeatureIds)
+  } else if (is.list(selection) && is.data.frame(selection$selectedFeatures) &&
+             "CONCEPT_ID" %in% names(selection$selectedFeatures)) {
+    countDistinct(selection$selectedFeatures$CONCEPT_ID)
+  } else {
+    "unknown"
+  }
+  domains <- if (is.data.frame(x$data_features)) x$data_features$HERITAGE else NULL
+  if (is.null(domains) && is.data.frame(x$data_patients)) domains <- x$data_patients$HERITAGE
+  domains <- sort(unique(as.character(domains[!is.na(domains) & nzchar(domains)])))
+  mappings <- if (is.data.frame(x$complementaryMappingTable)) nrow(x$complementaryMappingTable) else 0L
+
+  cat("CohortContrast result: ", studyName, "\n", sep = "")
+  cat("  Patients: ", countPatients(c("target", "2")), " target, ",
+      countPatients(c("control", "1")), " control\n", sep = "")
+  cat("  Concepts: ", available, " available, ", selected, " selected\n", sep = "")
+  cat("  Domains: ", if (length(domains)) paste(domains, collapse = ", ") else "none recorded", "\n", sep = "")
+  cat("  Mapping rows: ", mappings, "\n", sep = "")
+  if (is.list(x$comparisons)) {
+    cat("  Comparisons: ", if (length(x$comparisons)) paste(names(x$comparisons), collapse = ", ") else "none", "\n", sep = "")
+    if (!is.null(x$activeComparison)) cat("  Active comparison: ", x$activeComparison, "\n", sep = "")
+    if (!is.null(x$occurrenceMode)) cat("  Occurrences: ", x$occurrenceMode, "\n", sep = "")
+  }
+  invisible(x)
 }
 
 #' Convert a relative path to an absolute path

@@ -2,6 +2,8 @@
 #'
 #' Loads a saved study folder produced by `CohortContrast()` and reconstructs a
 #' `CohortContrastObject` for downstream post-processing.
+#' Named-comparison folders restore every comparison and the decision log.
+#' Older single-comparison folders are exposed as a `"default"` comparison.
 #'
 #' @param studyName Name of the study folder inside `pathToResults`.
 #' @param pathToResults Path to the parent directory containing study folders.
@@ -33,6 +35,17 @@ loadCohortContrastStudy <- function(studyName, pathToResults = getwd()) {
     )
   }
 
+  if (file.exists(file.path(studyPath, "comparison_manifest.json"))) {
+    return(readComparisonStudyFolder(studyPath))
+  }
+  legacy <- readLegacyStudyFolder(studyPath, studyName)
+  upgraded <- ensureComparisonStudy(legacy)
+  # Keep old flat aliases byte-for-byte compatible; the named snapshot is new.
+  for (component in names(legacy)) upgraded[[component]] <- legacy[[component]]
+  upgraded
+}
+
+readLegacyStudyFolder <- function(studyPath, studyName = basename(studyPath)) {
   data <- list(
     data_patients = readStudyParquetComponent(studyPath, "data_patients"),
     data_initial = readStudyParquetComponent(studyPath, "data_initial"),
@@ -99,14 +112,16 @@ readJsonFileIfExists <- function(path) {
 }
 
 #' @keywords internal
-deserializeJsonArrayColumn <- function(column) {
-  lapply(column, function(value) {
+deserializeJsonArrayCell <- function(value) {
     if (is.null(value) || (length(value) == 1 && is.na(value))) {
       return(numeric(0))
     }
     if (!is.character(value) || !nzchar(value)) {
       return(value)
     }
+    # Versioned writers distinguish an absent list element from an empty vector.
+    # Legacy missing cells retain their previous numeric(0) interpretation above.
+    if (identical(trimws(value), "null")) return(NULL)
 
     parsed <- tryCatch(
       jsonlite::fromJSON(value),
@@ -116,8 +131,61 @@ deserializeJsonArrayColumn <- function(column) {
     if (is.null(parsed)) {
       return(numeric(0))
     }
+    if (!length(parsed)) return(numeric(0))
+    if (is.numeric(parsed) || is.logical(parsed)) return(as.numeric(parsed))
     parsed
-  })
+}
+
+deserializeJsonArrayColumn <- function(column, chunkSize = 512L) {
+  if (!is.character(column)) return(lapply(column, deserializeJsonArrayCell))
+  result <- vector("list", length(column))
+  names(result) <- names(column)
+  if (!length(column)) return(result)
+  # Validate complete individual rows before joining them. Otherwise malformed
+  # fragments such as "[1" and "2],3" could form a different valid JSON array.
+  number <- "-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?"
+  atom <- paste0("(?:", number, "|true|false|null)")
+  space <- "[ \\t\\r\\n]*"
+  plainArray <- paste0("\\A", space, "\\[(?:", space, atom,
+    "(?:", space, ",", space, atom, ")*)?", space, "\\]", space, "\\z")
+  for (offset in seq.int(1L, length(column), by = chunkSize)) {
+    index <- seq.int(offset, min(length(column), offset + chunkSize - 1L))
+    value <- column[index]
+    missing <- is.na(value)
+    empty <- !missing & !nzchar(value)
+    absent <- !missing & trimws(value) == "null"
+    for (i in index[missing]) result[i] <- list(numeric())
+    for (i in index[empty]) result[i] <- list("")
+    for (i in index[absent]) result[i] <- list(NULL)
+    eligible <- tryCatch(grepl(plainArray, value, perl = TRUE),
+      error = function(error) rep(FALSE, length(value)), warning = function(warning) rep(FALSE, length(value)))
+    legacy <- index[!missing & !empty & !absent & !eligible]
+    if (length(legacy)) result[legacy] <- lapply(column[legacy], deserializeJsonArrayCell)
+    rows <- index[!missing & !empty & !absent & eligible]
+    if (!length(rows)) next
+    parsed <- tryCatch(jsonlite::fromJSON(paste0("[", paste(column[rows], collapse = ","), "]"),
+      simplifyVector = FALSE), error = function(error) NULL, warning = function(warning) NULL)
+    if (is.null(parsed) || length(parsed) != length(rows)) {
+      result[rows] <- lapply(column[rows], deserializeJsonArrayCell)
+      next
+    }
+    for (j in seq_along(rows)) {
+      item <- parsed[[j]]
+      i <- rows[[j]]
+      if (is.numeric(item) || is.logical(item)) {
+        result[i] <- list(as.numeric(item))
+      } else if (is.list(item) && is.null(names(item)) && all(vapply(item, function(element) {
+        is.null(element) || ((is.numeric(element) || is.logical(element)) && length(element) == 1L)
+      }, logical(1)))) {
+        result[i] <- list(vapply(item, function(element) if (is.null(element)) NA_real_ else as.numeric(element), numeric(1)))
+      } else {
+        # Objects, nested/character arrays and unusual legacy cells retain the
+        # established per-cell parser, including its warnings and fallback.
+        result[i] <- lapply(column[i], deserializeJsonArrayCell)
+      }
+    }
+  }
+  result
 }
 
 #' @keywords internal
@@ -127,7 +195,7 @@ readStudyParquetComponent <- function(studyPath, component) {
     return(NULL)
   }
 
-  data <- as.data.frame(nanoparquet::read_parquet(componentPath), stringsAsFactors = FALSE)
+  data <- as.data.frame(readStudyParquet(componentPath), stringsAsFactors = FALSE)
 
   if ("TIME_TO_EVENT" %in% colnames(data) && is.character(data$TIME_TO_EVENT)) {
     data$TIME_TO_EVENT <- deserializeJsonArrayColumn(data$TIME_TO_EVENT)
@@ -175,6 +243,26 @@ loadSelectedFeatureData <- function(studyPath) {
 }
 
 #' @keywords internal
+# aggregate() orders these names by observed factor levels. The plain-column
+# path needs only those levels, rather than a patient-by-concept pivot. Unusual
+# classes and labels retain the established aggregate/pivot validation below.
+plainSelectedFeatureNames <- function(table) {
+  values <- table$PREVALENCE
+  ids <- table$PERSON_ID
+  labels <- table$CONCEPT_NAME
+  plain <- function(value, types) typeof(value) %in% types &&
+    !is.object(value) && is.null(dim(value))
+  if (!plain(values, c("integer", "double")) ||
+      !plain(ids, c("integer", "double", "character")) || !plain(labels, "character")) return(NULL)
+  valid <- !is.na(values) & !is.na(ids) & !is.na(labels)
+  # Preserve aggregate()'s all-omitted-row error and special pivot labels.
+  if (!any(valid)) return(NULL)
+  labels <- labels[valid]
+  if (any(!nzchar(labels) | labels == "PERSON_ID" | startsWith(labels, ".."))) return(NULL)
+  as.factor(ids[valid])
+  levels(as.factor(labels))
+}
+
 reconstructSelectedFeatureData <- function(dataFeatures, dataPatients, config) {
   if (!is.data.frame(dataFeatures) || nrow(dataFeatures) == 0) {
     return(list(
@@ -244,16 +332,21 @@ reconstructSelectedFeatureData <- function(dataFeatures, dataPatients, config) {
 
     targetPatients <- dataPatients[targetMask & abstractionMask & conceptMask, c("PERSON_ID", "CONCEPT_NAME", "PREVALENCE"), drop = FALSE]
     if (nrow(targetPatients) > 0) {
-      summarized <- stats::aggregate(PREVALENCE ~ PERSON_ID + CONCEPT_NAME, data = targetPatients, FUN = mean)
-      if (nrow(summarized) > 0) {
-        transformed <- tidyr::pivot_wider(
-          summarized,
-          names_from = "CONCEPT_NAME",
-          values_from = "PREVALENCE",
-          values_fill = 0
-        )
-        if (ncol(transformed) > 1) {
-          selectedFeatureNames <- colnames(transformed)[-1]
+      fastNames <- plainSelectedFeatureNames(targetPatients)
+      if (!is.null(fastNames)) {
+        selectedFeatureNames <- fastNames
+      } else {
+        summarized <- stats::aggregate(PREVALENCE ~ PERSON_ID + CONCEPT_NAME, data = targetPatients, FUN = mean)
+        if (nrow(summarized) > 0) {
+          transformed <- tidyr::pivot_wider(
+            summarized,
+            names_from = "CONCEPT_NAME",
+            values_from = "PREVALENCE",
+            values_fill = 0
+          )
+          if (ncol(transformed) > 1) {
+            selectedFeatureNames <- colnames(transformed)[-1]
+          }
         }
       }
     }

@@ -4,12 +4,14 @@
 \alias{saveResult}
 \title{Save workflow outputs as parquet files}
 \usage{
-saveResult(data, pathToResults)
+saveResult(data, pathToResults, overwrite = FALSE)
 }
 \arguments{
 \item{data}{Data list object}
 
-\item{pathToResults}{Path to the results folder, can be project's working directory}
+\item{pathToResults}{Parent directory for study folders}
+
+\item{overwrite}{Whether to replace an existing study folder}
 }
 \description{
 Save workflow outputs as parquet files

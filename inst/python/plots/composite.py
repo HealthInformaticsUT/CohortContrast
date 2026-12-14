@@ -22,6 +22,8 @@ from config.constants import (
     SMALL_GAP,
 )
 from utils.helpers import format_heritage_label, get_unique_occurrences
+from data.timing import first_occurrence_events
+from data.occurrences import occurrence_columns, row_occurrence, concept_row_key, patient_rows_for_concept, event_times
 
 logger = logging.getLogger('ContrastViewer.composite')
 
@@ -30,6 +32,105 @@ logger = logging.getLogger('ContrastViewer.composite')
 # Value: tuple of (kde_x, kde_y) lists
 _kde_data_cache: OrderedDict[str, Tuple[List, List]] = OrderedDict()
 MAX_KDE_CACHE_SIZE = 1000  # Maximum number of cached KDE parsing results
+
+
+def _active_concept_families(rows):
+    """Only a visible parent in the same domain and level admits its children."""
+    parents = {concept_row_key(row)[:3] for row in rows if not row.get("IS_ORDINAL", False)}
+    return [row for row in rows
+            if not row.get("IS_ORDINAL", False) or concept_row_key(row)[:3] in parents]
+
+
+def _group_composite_rows(rows, median_field):
+    """Order whole concept families, then place each parent's ranked children."""
+    parents = {}
+    for index, row in enumerate(rows):
+        if not row.get("is_ordinal", False):
+            parents.setdefault(concept_row_key(row)[:3], (index, row))
+
+    families = {}
+    for index, row in enumerate(rows):
+        key = concept_row_key(row)[:3]
+        parent_index, parent = parents.get(key, (index, row))
+        median = parent.get(median_field)
+        row["main_time_median"] = median
+        heritage = row["heritage"]
+        group = families.setdefault(heritage, {}).setdefault(key, {
+            "median": median, "parent_index": parent_index, "rows": []})
+        group["rows"].append(row)
+
+    def family_order(group):
+        try:
+            median = float(group["median"])
+        except (TypeError, ValueError):
+            median = np.inf
+        if not np.isfinite(median):
+            median = np.inf
+        # Preserve the parent's input order when medians tie, including zero.
+        return median, group["parent_index"]
+
+    result = {}
+    for heritage, groups in families.items():
+        ordered = []
+        for group in sorted(groups.values(), key=family_order):
+            ordered.extend(sorted(group["rows"], key=lambda row: (
+                bool(row.get("is_ordinal", False)),
+                row_occurrence(row) or 0)))
+        result[heritage] = ordered
+    return result
+
+
+def _mapping_key(value):
+    if value is None or pd.isna(value):
+        return None
+    text = str(value)
+    return text[:-2] if text.endswith(".0") else text
+
+
+def _mapping_lookup(mapping_data):
+    """Keep scoped mapping provenance separate by domain and abstraction."""
+    lookup = {}
+    if mapping_data is not None:
+        for row in mapping_data.to_dict("records"):
+            concept = _mapping_key(row.get("NEW_CONCEPT_ID"))
+            name = row.get("CONCEPT_NAME")
+            source = _mapping_key(row.get("CONCEPT_ID"))
+            if concept is None:
+                continue
+            if name is None or pd.isna(name) or not str(name):
+                name = source
+            if name is None:
+                continue
+            key = (concept, _mapping_key(row.get("ABSTRACTION_LEVEL", -1)),
+                   _mapping_key(row.get("HERITAGE")))
+            sources = lookup.setdefault(key, [])
+            record = (source, str(name))
+            if record not in sources:
+                sources.append(record)
+    return lookup
+
+
+def _mapping_sources(lookup, concept, heritage, level=-1):
+    concept, heritage, level = _mapping_key(concept), _mapping_key(heritage), _mapping_key(level)
+    records = [record for key in ((concept, level, None), (concept, level, heritage))
+               for record in lookup.get(key, [])]
+    identities = {}
+    for source, name in records:
+        if source is not None:
+            identities.setdefault(name, set()).add(source)
+    result = []
+    for source, name in records:
+        label = f"{name} (concept {source})" if source is not None and len(identities.get(name, [])) > 1 else name
+        if label not in result:
+            result.append(label)
+    return result
+
+
+def _mapping_is_merge(lookup, concept, heritage, level=-1):
+    concept, heritage, level = _mapping_key(concept), _mapping_key(heritage), _mapping_key(level)
+    sources = {source for key in ((concept, level, None), (concept, level, heritage))
+               for source, _ in lookup.get(key, []) if source is not None}
+    return len(sources) > 1
 
 
 def _parse_kde_with_cache(
@@ -141,7 +242,8 @@ def create_composite_plot(
     dashboard_data: List[Dict],
     cluster_patient_ids: Optional[set] = None,
     show_all_background: bool = False,
-    mapping_data: Optional[pd.DataFrame] = None
+    mapping_data: Optional[pd.DataFrame] = None,
+    timing: str = "all"
 ) -> go.Figure:
     """
     Create the composite plot showing time_to_event distributions for active concepts.
@@ -154,23 +256,22 @@ def create_composite_plot(
         show_all_background: If True and cluster_patient_ids provided, show background
                             as faded with cluster data overlaid
         mapping_data: Optional DataFrame with complementaryMappingTable data for hover tooltips
+        timing: "all" for every retained occurrence, or "first" for each patient's
+                first retained occurrence per concept and heritage. First timing
+                excludes ordinal rows.
         
     Returns:
         Plotly figure with violin and box plots
     """
-    # Build mapping lookup: concept_id -> list of source concept names that mapped to it
-    concept_mappings = {}
-    if mapping_data is not None and not mapping_data.empty:
-        # Convert DataFrame to list of dicts for efficient iteration
-        for row in mapping_data.to_dict('records'):
-            target_id = row.get("NEW_CONCEPT_ID")
-            source_name = row.get("CONCEPT_NAME")
-            if target_id is not None and source_name:
-                target_id_str = str(target_id).replace('.0', '') if '.' in str(target_id) else str(target_id)
-                if target_id_str not in concept_mappings:
-                    concept_mappings[target_id_str] = []
-                if source_name not in concept_mappings[target_id_str]:
-                    concept_mappings[target_id_str].append(source_name)
+    active_concepts = occurrence_columns(pd.DataFrame(active_concepts)).to_dict("records")
+    dashboard_data = occurrence_columns(pd.DataFrame(dashboard_data)).to_dict("records")
+    if timing not in {"all", "first"}:
+        raise ValueError("timing must be 'all' or 'first'.")
+    if timing == "first":
+        active_concepts = [row for row in active_concepts
+                           if not row.get("IS_ORDINAL", False)]
+
+    concept_mappings = _mapping_lookup(mapping_data)
     if not active_concepts or data_patients.empty:
         # Return empty figure
         fig = go.Figure()
@@ -187,62 +288,10 @@ def create_composite_plot(
         )
         return fig, [], {}
     
-    # Create a mapping from concept_id to concept info
-    concept_map = {}
-    for row in dashboard_data:
-        concept_id = row.get("_concept_id") or row.get("CONCEPT_ID")
-        if concept_id is not None:
-            concept_map[str(concept_id)] = row
-    
-    # Build a set of active main concept IDs (for filtering ordinals)
-    # Normalize concept IDs to handle type mismatches
-    def normalize_id(cid):
-        return str(cid).replace(".0", "") if cid is not None else None
-    
-    active_main_concept_keys = set()
-    for concept_row in active_concepts:
-        is_ordinal = concept_row.get("IS_ORDINAL", False)
-        if not is_ordinal:
-            # This is a main concept
-            concept_id = concept_row.get("_concept_id") or concept_row.get("CONCEPT_ID")
-            heritage = concept_row.get("HERITAGE")
-            if concept_id is not None:
-                key = (normalize_id(concept_id), str(heritage) if heritage is not None and pd.notna(heritage) else None)
-                active_main_concept_keys.add(key)
-    
-    # Filter active_concepts to remove ordinals whose main concept is not active
-    filtered_active_concepts = []
-    for concept_row in active_concepts:
-        is_ordinal = concept_row.get("IS_ORDINAL", False)
-        if is_ordinal:
-            # Check if the main concept is active
-            original_concept_id = concept_row.get("ORIGINAL_CONCEPT_ID")
-            heritage = concept_row.get("HERITAGE")
-            if original_concept_id is not None:
-                key = (normalize_id(original_concept_id), str(heritage) if heritage is not None and pd.notna(heritage) else None)
-                if key not in active_main_concept_keys:
-                    # Main concept is not active, skip this ordinal
-                    continue
-        filtered_active_concepts.append(concept_row)
-    
-    active_concepts = filtered_active_concepts
-    
+    active_concepts = _active_concept_families(active_concepts)
+
     # Prepare data for plotting
     plot_data = []
-    
-    # Filter data_patients for target cohort
-    df_target = data_patients[data_patients["COHORT_DEFINITION_ID"] == "target"].copy()
-    
-    # Pre-group data by CONCEPT_ID and HERITAGE for faster lookups
-    has_heritage = "HERITAGE" in df_target.columns
-    if has_heritage:
-        df_target_grouped = {
-            key: group for key, group in df_target.groupby(["CONCEPT_ID", "HERITAGE"])
-        }
-    else:
-        df_target_grouped = {
-            (key, None): group for key, group in df_target.groupby("CONCEPT_ID")
-        }
     
     # Track seen concept keys to avoid duplicates
     seen_concept_keys = set()
@@ -253,101 +302,41 @@ def create_composite_plot(
             continue
         
         concept_id_str = str(concept_id)
-        concept_info = concept_map.get(concept_id_str, concept_row)
+        concept_info = concept_row
         
         concept_name = concept_info.get("CONCEPT_NAME", f"Concept {concept_id}")
         heritage = concept_info.get("HERITAGE")
         is_ordinal = concept_info.get("IS_ORDINAL", False)
-        ordinal = concept_info.get("ORDINAL", 0)
+        ordinal = row_occurrence(concept_info) or 0
         original_concept_id = concept_info.get("ORIGINAL_CONCEPT_ID", concept_id)
         
-        # Look up pre-grouped data for this concept (O(1) instead of O(n))
-        lookup_key = (original_concept_id, heritage) if has_heritage and heritage is not None else (original_concept_id, None)
-        concept_data = df_target_grouped.get(lookup_key)
-        
-        if concept_data is None or concept_data.empty:
-            # Try without heritage as fallback
-            if has_heritage:
-                for key, group in df_target_grouped.items():
-                    if key[0] == original_concept_id:
-                        concept_data = group
-                        break
-            if concept_data is None or (hasattr(concept_data, 'empty') and concept_data.empty):
-                continue
-        
-        concept_data = concept_data.copy()
-        
-        if concept_data.empty:
-            continue
-        
-        # Extract time_to_event values
-        if is_ordinal and ordinal > 0:
-            # For ordinal concepts, get the specific ordinal occurrence
-            # Match the table calculation: get unique sorted occurrences, then Nth occurrence, then group by person
-            concept_data["OCCURRENCES"] = concept_data["TIME_TO_EVENT"].apply(get_unique_occurrences)
-            # Filter to people who have at least that many occurrences
-            concept_data = concept_data[concept_data["OCCURRENCES"].apply(len) >= ordinal].copy()
-            if concept_data.empty:
-                continue
-            # Get the specific occurrence (ordinal-1 because 1st is index 0)
-            concept_data["TIME_VALUE"] = concept_data["OCCURRENCES"].apply(
-                lambda occs: occs[ordinal - 1] if len(occs) >= ordinal else None
-            )
-            concept_data = concept_data[concept_data["TIME_VALUE"].notna()].copy()
-            
-            if concept_data.empty:
-                continue
-            
-            # Group by person to get one value per person (matching table calculation)
-            person_occurrences = concept_data.groupby("PERSON_ID")["TIME_VALUE"].first()
-            time_values = person_occurrences.tolist()
-            patient_ids = set(person_occurrences.index.tolist())
-            # Store per-patient time values for cluster filtering
-            patient_time_map = person_occurrences.to_dict()
-            # For ordinals, only show the ordinal suffix (e.g., "1st", "2nd", "3rd") as display
-            ordinal_suffix = {1: "1st", 2: "2nd", 3: "3rd"}.get(ordinal, f"{ordinal}th")
-            display_name = ordinal_suffix  # Short name for axis label
-            # concept_name already contains the full name with ordinal (e.g., "Pneumonia 1st")
+        event_row = {**concept_row, "OCCURRENCE": 1} if timing == "first" else concept_row
+        concept_data = patient_rows_for_concept(data_patients, event_row)
+        patient_time_map = {}
+        for patient, records in concept_data.groupby("PERSON_ID", dropna=False, sort=False):
+            values = [time for recorded in records.TIME_TO_EVENT for time in event_times(recorded)]
+            if values:
+                patient_time_map[patient] = values
+        time_values = [time for values in patient_time_map.values() for time in values]
+        patient_ids = set(patient_time_map)
+        if is_ordinal:
+            suffix = {1: "st", 2: "nd", 3: "rd"}.get(ordinal, "th")
+            display_name = f"{ordinal}{suffix}"
             full_concept_name = concept_name
         else:
-            # For main concepts, get ALL occurrences from raw data (not just first)
-            all_times = []
-            patient_ids = set()
-            patient_time_map = {}
-            # Convert DataFrame to list of dicts for efficient iteration
-            for row in concept_data.to_dict('records'):
-                pid = row.get("PERSON_ID")
-                time_list = row.get("TIME_TO_EVENT")
-                if time_list is None:
-                    continue
-                patient_ids.add(pid)
-                patient_times = []
-                if isinstance(time_list, np.ndarray):
-                    if time_list.size == 0:
-                        continue
-                    valid_times = time_list[~np.isnan(time_list)]
-                    patient_times = valid_times.tolist()
-                    all_times.extend(patient_times)
-                elif isinstance(time_list, (list, tuple)):
-                    if len(time_list) == 0:
-                        continue
-                    valid_times = [t for t in time_list if t is not None and not (isinstance(t, (int, float)) and pd.isna(t))]
-                    patient_times = valid_times
-                    all_times.extend(valid_times)
-                elif isinstance(time_list, (int, float)) and not pd.isna(time_list):
-                    patient_times = [float(time_list)]
-                    all_times.append(float(time_list))
-                if patient_times:
-                    patient_time_map[pid] = patient_times
-            time_values = all_times
-            display_name = concept_name
-            full_concept_name = concept_name  # Full name same as display for main concepts
-        
+            display_name = full_concept_name = concept_name
+
+        is_merged = _mapping_is_merge(concept_mappings,
+            original_concept_id if is_ordinal else concept_id, heritage,
+            concept_info.get("ABSTRACTION_LEVEL", -1))
+        if is_merged:
+            display_name += " [merged]"
+
         if not time_values:
             continue
         
         # Create unique key to prevent duplicates (concept_id, heritage, ordinal)
-        concept_key = (normalize_id(concept_id), str(heritage) if heritage is not None and pd.notna(heritage) else None, ordinal)
+        concept_key = concept_row_key(concept_row)
         if concept_key in seen_concept_keys:
             # Skip duplicate entry
             continue
@@ -379,133 +368,50 @@ def create_composite_plot(
             "heritage": heritage or "unknown",
             "time_values": time_values,
             "is_ordinal": is_ordinal,
+            "is_merged": is_merged,
             "ordinal": ordinal,
             "original_concept_id": original_concept_id,
+            "OCCURRENCE": row_occurrence(concept_row),
+            "ABSTRACTION_LEVEL": concept_row.get("ABSTRACTION_LEVEL", -1),
             "concept_id": concept_id,
             "median_time": median_time,
             "patient_ids": patient_ids,
             "patient_time_map": patient_time_map
         })
     
-    # Add main_time_median and normalize ordinal (0 for main, keep ordinal for subrows)
-    # First, create a map of main concept medians
-    main_concept_medians = {}
-    for item in plot_data:
-        if not item["is_ordinal"]:
-            # This is a main concept
-            key = (str(item["concept_id"]).replace(".0", ""), item["heritage"])
-            main_concept_medians[key] = item["median_time"]
-    
-    # Now add main_time_median to all items and set ordinal to 0 for main concepts
-    for item in plot_data:
-        if item["is_ordinal"]:
-            # For ordinals, find their parent main concept's median
-            key = (str(item["original_concept_id"]).replace(".0", ""), item["heritage"])
-            item["main_time_median"] = main_concept_medians.get(key, item["median_time"])
-            # Keep ordinal as is (1, 2, 3, etc.)
-        else:
-            # For main concepts, use their own median and set ordinal to 0
-            item["main_time_median"] = item["median_time"]
-            item["ordinal"] = 0
-    
-    # Sort all items by heritage, main_time_median, then ordinal
-    heritage_order_map = {h: i for i, h in enumerate(HERITAGE_ORDER)}
-    
-    def sort_key(item):
-        heritage = item["heritage"] or "unknown"
-        heritage_idx = heritage_order_map.get(heritage, 999)
-        main_median = item["main_time_median"]
-        ordinal = item["ordinal"]
-        return (heritage_idx, main_median, ordinal)
-    
-    plot_data.sort(key=sort_key)
-    
-    if not plot_data:
-        fig = go.Figure()
-        fig.add_annotation(
-            text="No data available for active concepts.",
-            xref="paper", yref="paper",
-            x=0.5, y=0.5, showarrow=False,
-            font=dict(size=16, color="#666")
-        )
-        fig.update_layout(
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            plot_bgcolor="white"
-        )
-        return fig, [], {}
-    
-    # Group by heritage first
-    heritage_groups = {}
-    for item in plot_data:
-        heritage = item["heritage"] or "unknown"
-        if heritage not in heritage_groups:
-            heritage_groups[heritage] = []
-        heritage_groups[heritage].append(item)
-    
-    # Within each heritage, group main concepts with their ordinals
-    heritage_concept_groups = {}
-    for heritage, items in heritage_groups.items():
-        main_concept_groups = {}
-        for item in items:
-            if item["is_ordinal"]:
-                # This is an ordinal, group by original_concept_id
-                # Normalize to string to handle type mismatches
-                orig_id = str(item["original_concept_id"]).replace(".0", "")
-                heritage = item["heritage"]
-                key = (orig_id, heritage)
-                if key not in main_concept_groups:
-                    main_concept_groups[key] = {"main": None, "ordinals": []}
-                main_concept_groups[key]["ordinals"].append(item)
-            else:
-                # This is a main concept
-                # Normalize to string to handle type mismatches
-                concept_id = str(item["concept_id"]).replace(".0", "")
-                heritage = item["heritage"]
-                key = (concept_id, heritage)
-                if key not in main_concept_groups:
-                    main_concept_groups[key] = {"main": None, "ordinals": []}
-                main_concept_groups[key]["main"] = item
-        
-        # Sort ordinals within each group by ordinal number
-        for key in main_concept_groups:
-            main_concept_groups[key]["ordinals"].sort(key=lambda x: x["ordinal"])
-        
-        # Create list of concept groups for this heritage
-        concept_groups = []
-        for key, group in main_concept_groups.items():
-            if group["main"] is not None:
-                concept_groups.append(group)
-            elif group["ordinals"]:
-                concept_groups.append(group)
-        
-        # Sort concept groups by main_time_median (all items in a group have the same main_time_median)
-        # Use the main concept's main_time_median if available, otherwise use first ordinal's
-        concept_groups.sort(key=lambda g: (
-            g["main"]["main_time_median"] if g["main"] is not None
-            else (g["ordinals"][0]["main_time_median"] if g["ordinals"] else np.inf)
-        ))
-        
-        heritage_concept_groups[heritage] = concept_groups
-    
+    heritage_groups = _group_composite_rows(plot_data, "median_time")
+
     all_ci_lows = []
     all_ci_highs = []
     for items in heritage_groups.values():
         for item in items:
-            ci_low = item.get("q1") if item.get("q1") is not None else item.get("min")
-            ci_high = item.get("q3") if item.get("q3") is not None else item.get("max")
-            if ci_low is not None:
-                all_ci_lows.append(ci_low)
-            if ci_high is not None:
-                all_ci_highs.append(ci_high)
+            time_groups = [item["time_values"]]
+            if show_all_background and cluster_patient_ids is not None:
+                cluster_times = []
+                for pid in item.get("patient_ids", set()) & cluster_patient_ids:
+                    values = item.get("patient_time_map", {}).get(pid, [])
+                    if isinstance(values, (list, np.ndarray)):
+                        cluster_times.extend(values)
+                    elif values is not None and pd.notna(values):
+                        cluster_times.append(values)
+                time_groups.append(cluster_times)
+            for values in time_groups:
+                values = np.asarray(values, dtype=float)
+                values = values[np.isfinite(values)]
+                if len(values):
+                    q1, q3 = np.quantile(values, [0.25, 0.75])
+                    all_ci_lows.append(q1)
+                    all_ci_highs.append(q3)
     
     if all_ci_lows and all_ci_highs:
         x_range = [min(all_ci_lows), max(all_ci_highs)]
+        if x_range[0] == x_range[1]:
+            x_range = [x_range[0] - 0.5, x_range[1] + 0.5]
     else:
         x_range = None
     
     # Get heritages in order (only those that have data)
-    heritages_with_data = [h for h in HERITAGE_ORDER if h in heritage_concept_groups]
+    heritages_with_data = [h for h in HERITAGE_ORDER if h in heritage_groups]
     
     if not heritages_with_data:
         fig = go.Figure()
@@ -522,21 +428,9 @@ def create_composite_plot(
         )
         return fig, [], {}
     
-    # Calculate number of concepts per heritage for uniform distribution (30px per concept)
-    concepts_per_heritage = {}
-    total_concepts = 0
-    for heritage in heritages_with_data:
-        concept_groups = heritage_concept_groups[heritage]
-        concept_count = 0
-        for group in concept_groups:
-            # Count main concept
-            if group["main"] is not None:
-                concept_count += 1
-            # Count ordinals
-            concept_count += len(group["ordinals"])
-        concepts_per_heritage[heritage] = concept_count
-        total_concepts += concept_count
-    
+    concepts_per_heritage = {h: len(heritage_groups[h]) for h in heritages_with_data}
+    total_concepts = sum(concepts_per_heritage.values())
+
     # Calculate row heights: 30px per concept per heritage panel (proportional)
     row_heights = [concepts_per_heritage[h] * 30 for h in heritages_with_data]
     
@@ -558,30 +452,14 @@ def create_composite_plot(
     
     # Add traces for each heritage
     for row_idx, heritage in enumerate(heritages_with_data, start=1):
-        # Get the sorted items for this heritage (already sorted by main_time_median, then ordinal)
         items = heritage_groups[heritage]
         heritage_color = HERITAGE_COLORS.get(heritage, "#CCCCCC")
-        
-        # Store items for this heritage (for prevalence plot)
         heritage_groups_order[heritage] = items
-        
-        # Build y-axis labels directly from sorted items
-        # Items are already sorted by: heritage, main_time_median, ordinal
-        # This gives us: Concept B (main, median=10), Concept F (main, median=20), Concept F 1st, Concept F 2nd, etc.
-        y_labels = []
-        concept_data_map = {}
-        
-        for item in items:
+        all_y_labels_order.extend(item["concept_name"] for item in items)
+
+        # Display labels repeat across families; numeric positions retain identity.
+        for y_idx, item in enumerate(items):
             y_label = item["concept_name"]
-            y_labels.append(y_label)
-            concept_data_map[y_label] = item
-            # Store in global order list
-            all_y_labels_order.append(y_label)
-        
-        # Add violin and box plots for each concept in this heritage
-        # Use numeric y positions and map to labels
-        for y_idx, y_label in enumerate(y_labels):
-            item = concept_data_map[y_label]
             time_values = item["time_values"]
             is_ordinal = item["is_ordinal"]
             
@@ -592,15 +470,18 @@ def create_composite_plot(
             
             # For ordinals, use the original concept ID to look up mappings
             lookup_id = original_concept_id if is_ordinal and original_concept_id else concept_id
-            lookup_id_str = str(lookup_id).replace('.0', '') if lookup_id and '.' in str(lookup_id) else str(lookup_id) if lookup_id else None
+            lookup_id_str = _mapping_key(lookup_id)
             
             # Get mapped source concepts
             mapped_sources = []
             if lookup_id_str and concept_mappings:
-                mapped_sources = concept_mappings.get(lookup_id_str, [])
+                mapped_sources = _mapping_sources(concept_mappings, lookup_id_str,
+                                                  item.get("heritage"), item.get("ABSTRACTION_LEVEL", -1))
             
             # Build hover text - use full concept name (e.g., "Pneumonia 1st" for ordinals)
             hover_lines = [f"<b>{full_concept_name}</b>"]
+            if item.get("is_merged"):
+                hover_lines.append("<br><b>[merged]: multiple mapped source concepts</b>")
             if mapped_sources:
                 hover_lines.append("<br><b>Mapped from:</b>")
                 for source_name in mapped_sources[:10]:  # Limit to 10 to prevent huge tooltips
@@ -647,7 +528,7 @@ def create_composite_plot(
                     name=y_label,
                     orientation='h',
                     side='both',
-                    width=1.2,
+                    width=0.8,
                     points=False,
                     box_visible=False,  # We'll add boxplot separately
                     meanline_visible=False,
@@ -666,28 +547,14 @@ def create_composite_plot(
             box_color = "#666666" if is_ordinal else "black"
             box_opacity = bg_alpha if show_all_background and cluster_patient_ids else 1.0
             
-            # Add boxplot trace (background)
+            q1, q3 = np.quantile(time_values, [0.25, 0.75])
             fig.add_trace(
-                go.Box(
-                    x=time_values,
-                    y=[y_idx] * len(time_values),  # Use numeric position
-                    name=y_label,
-                    orientation='h',
-                    fillcolor="rgba(0,0,0,0)",  # Transparent fill
-                    line=dict(color=box_color, width=0.6),
-                    boxmean=False,
-                    showlegend=False,
-                    marker=dict(opacity=0),  # Hide outliers
-                    boxpoints=False,
-                    notched=False,
-                    width=0.3,
-                    opacity=box_opacity,
-                    hoverinfo='skip'  # Skip box hover, use scatter for hover
-                ),
-                row=row_idx,
-                col=1
+                go.Scatter(x=[q1, q3], y=[y_idx, y_idx], mode='lines',
+                           line=dict(color=box_color, width=3), opacity=box_opacity,
+                           showlegend=False, hoverinfo='skip'),
+                row=row_idx, col=1,
             )
-            
+
             # Add invisible scatter trace for clean hover (just concept name)
             median_x = np.median(time_values) if time_values else 0
             fig.add_trace(
@@ -695,7 +562,7 @@ def create_composite_plot(
                     x=[median_x],
                     y=[y_idx],
                     mode='markers',
-                    marker=dict(size=30, opacity=0),  # Invisible but hoverable
+                    marker=dict(size=7, color="white", line=dict(color="#20252A", width=1.3)),
                     showlegend=False,
                     hovertemplate=hover_text,
                     hoverlabel=dict(
@@ -794,7 +661,8 @@ def create_composite_plot(
     for row_idx in range(1, len(heritages_with_data) + 1):
         fig.update_xaxes(
             range=x_range,
-            title_text="Time to Event (days)" if row_idx == len(heritages_with_data) else "",
+            title_text=("First recorded event (days)" if timing == "first"
+                        else "Time to Event (days)") if row_idx == len(heritages_with_data) else "",
             fixedrange=True,  # Disable zoom/pan
             row=row_idx,
             col=1
@@ -803,7 +671,7 @@ def create_composite_plot(
     # Update y-axes (free per heritage) - use numeric positions with tick labels
     # Rebuild y_labels in the same order as when adding traces
     for row_idx, heritage in enumerate(heritages_with_data, start=1):
-        # Get the sorted items for this heritage (already sorted by main_time_median, then ordinal)
+        # Use the same family order for traces, labels and the other panels.
         items = heritage_groups[heritage]
         y_labels = []
         for item in items:
@@ -825,6 +693,8 @@ def create_composite_plot(
             col=1
         )
     
+    if timing == "first":
+        fig.update_layout(meta={"timing": "first"})
     return fig, all_y_labels_order, heritage_groups_order
 
 
@@ -835,7 +705,8 @@ def create_composite_plot_from_summary(
     ordinal_summaries: Optional[pd.DataFrame] = None,
     mapping_data: Optional[pd.DataFrame] = None,
     selected_cluster: Optional[str] = None,
-    clustering_summary_matrix: Optional[pd.DataFrame] = None
+    clustering_summary_matrix: Optional[pd.DataFrame] = None,
+    timing: str = "all"
 ) -> Tuple[go.Figure, List[str], Dict]:
     """
     Create the composite plot from pre-computed summary data (summary mode).
@@ -851,24 +722,37 @@ def create_composite_plot_from_summary(
         mapping_data: Optional mapping data for tooltips
         selected_cluster: Optional cluster ID (e.g., "C1") to show as overlay
         clustering_summary_matrix: Optional DataFrame with cluster-specific summary stats
+        timing: "all" for occurrence summaries, or "first" for the dedicated
+                first-occurrence table supplied as concept_summaries. The latter
+                must carry timing_basis="first". Ordinal rows and all-occurrence
+                cluster timing overlays are excluded from the first view.
         
     Returns:
         Tuple of (figure, y_labels, heritage_groups)
     """
-    # Build mapping lookup: concept_id -> list of source concept names that mapped to it
-    # Same as patient mode
-    concept_mappings = {}
-    if mapping_data is not None and not mapping_data.empty:
-        # Convert DataFrame to list of dicts for efficient iteration
-        for row in mapping_data.to_dict('records'):
-            target_id = row.get("NEW_CONCEPT_ID")
-            source_name = row.get("CONCEPT_NAME")
-            if target_id is not None and source_name:
-                target_id_str = str(target_id).replace('.0', '') if '.' in str(target_id) else str(target_id)
-                if target_id_str not in concept_mappings:
-                    concept_mappings[target_id_str] = []
-                if source_name not in concept_mappings[target_id_str]:
-                    concept_mappings[target_id_str].append(source_name)
+    active_concepts = occurrence_columns(pd.DataFrame(active_concepts)).to_dict("records")
+    dashboard_data = occurrence_columns(pd.DataFrame(dashboard_data)).to_dict("records")
+    if timing not in {"all", "first"}:
+        raise ValueError("timing must be 'all' or 'first'.")
+    if timing == "first":
+        projected_first = concept_summaries.attrs.get("occurrence_mode") == "first"
+        if ("timing_basis" not in concept_summaries.columns
+                or not concept_summaries["timing_basis"].eq("first").fillna(False).all()):
+            raise ValueError(
+                "First-occurrence timing requires first_occurrence_summaries with "
+                "timing_basis='first'. Re-export the study to obtain these summaries."
+            )
+        active_concepts = [row for row in active_concepts
+                           if not row.get("IS_ORDINAL", False)]
+        ordinal_summaries = None
+        # Existing cluster summaries describe all occurrences, not first dates.
+        if not projected_first:
+            selected_cluster = None
+            clustering_summary_matrix = None
+        if "HERITAGE" not in concept_summaries.columns:
+            concept_summaries = concept_summaries.assign(HERITAGE=None)
+
+    concept_mappings = _mapping_lookup(mapping_data)
     
     if not active_concepts or concept_summaries.empty:
         fig = go.Figure()
@@ -885,47 +769,8 @@ def create_composite_plot_from_summary(
         )
         return fig, [], {}
     
-    # Build concept lookup from dashboard_data
-    concept_map = {}
-    for row in dashboard_data:
-        concept_id = row.get("_concept_id") or row.get("CONCEPT_ID")
-        if concept_id is not None:
-            concept_map[str(concept_id).replace(".0", "")] = row
-    
-    # Filter active_concepts to remove ordinals whose main concept is not active
-    # This matches the logic in create_composite_plot (patient mode)
-    def normalize_id(cid):
-        return str(cid).replace(".0", "") if cid is not None else None
-    
-    # Build a set of active main concept IDs (for filtering ordinals)
-    active_main_concept_keys = set()
-    for concept_row in active_concepts:
-        is_ordinal = concept_row.get("IS_ORDINAL", False)
-        if not is_ordinal:
-            # This is a main concept
-            concept_id = concept_row.get("_concept_id") or concept_row.get("CONCEPT_ID")
-            heritage = concept_row.get("HERITAGE")
-            if concept_id is not None:
-                key = (normalize_id(concept_id), str(heritage) if heritage is not None and pd.notna(heritage) else None)
-                active_main_concept_keys.add(key)
-    
-    # Filter active_concepts to remove ordinals whose main concept is not active
-    filtered_active_concepts = []
-    for concept_row in active_concepts:
-        is_ordinal = concept_row.get("IS_ORDINAL", False)
-        if is_ordinal:
-            # Check if the main concept is active
-            original_concept_id = concept_row.get("ORIGINAL_CONCEPT_ID")
-            heritage = concept_row.get("HERITAGE")
-            if original_concept_id is not None:
-                key = (normalize_id(original_concept_id), str(heritage) if heritage is not None and pd.notna(heritage) else None)
-                if key not in active_main_concept_keys:
-                    # Main concept is not active, skip this ordinal
-                    continue
-        filtered_active_concepts.append(concept_row)
-    
-    active_concepts = filtered_active_concepts
-    
+    active_concepts = _active_concept_families(active_concepts)
+
     if not active_concepts:
         fig = go.Figure()
         fig.add_annotation(
@@ -941,121 +786,20 @@ def create_composite_plot_from_summary(
         )
         return fig, [], {}
     
-    # Extract active concept keys first, then filter DataFrames before building lookup.
-    # This avoids processing all concepts when only a subset is active (especially with strict filters).
-    active_keys = set()
-    # Initialize summary_lookup_df for DataFrame-based lookups (replaces dict lookup)
-    summary_lookup_df = pd.DataFrame()
-    for concept_row in active_concepts:
-        concept_id = concept_row.get("_concept_id") or concept_row.get("CONCEPT_ID")
-        heritage = concept_row.get("HERITAGE")
-        if concept_id is not None:
-            cid = normalize_id(concept_id)
-            heritage_str = str(heritage) if heritage is not None and pd.notna(heritage) else None
-            key = (cid, heritage_str)
-            active_keys.add(key)
-    
-    # Filter concept_summaries to only active concepts using vectorized operations
-    # This is much faster when M (total concepts) >> N (active concepts)
-    # Note: summary_lookup_df is initialized above, will be populated here
-    
-    if not concept_summaries.empty:
-        # Create normalized CONCEPT_ID and HERITAGE columns for efficient filtering
-        # Use vectorized operations where possible
-        concept_summaries_filtered = concept_summaries.copy()
-        
-        # Normalize CONCEPT_ID: convert to string and remove ".0" suffix
-        concept_summaries_filtered['_cid_norm'] = concept_summaries_filtered['CONCEPT_ID'].astype(str).str.replace('.0', '', regex=False)
-        # Handle NaN values
-        concept_summaries_filtered.loc[concept_summaries_filtered['CONCEPT_ID'].isna(), '_cid_norm'] = None
-        
-        # Normalize HERITAGE: convert to string, handle NaN
-        concept_summaries_filtered['_heritage_str'] = concept_summaries_filtered['HERITAGE'].astype(str)
-        concept_summaries_filtered.loc[concept_summaries_filtered['HERITAGE'].isna(), '_heritage_str'] = None
-        # Replace "nan" string with None
-        concept_summaries_filtered.loc[concept_summaries_filtered['_heritage_str'] == 'nan', '_heritage_str'] = None
-        
-        # Create key tuples for filtering
-        concept_summaries_filtered['_key'] = list(zip(
-            concept_summaries_filtered['_cid_norm'],
-            concept_summaries_filtered['_heritage_str']
-        ))
-        
-        # Filter to only active concepts using vectorized isin()
-        concept_summaries_filtered = concept_summaries_filtered[
-            concept_summaries_filtered['_key'].isin(active_keys)
-        ]
-        
-        # Use DataFrame indexing with multi-index for efficient lookups.
-        # This avoids converting the entire DataFrame to a dictionary.
-        if not concept_summaries_filtered.empty:
-            concept_summaries_filtered = concept_summaries_filtered.set_index(['_cid_norm', '_heritage_str']).sort_index()
-            # Store indexed DataFrame for lookups (will be merged with ordinal summaries)
-            summary_lookup_df = concept_summaries_filtered.copy()
-    
-    # Filter ordinal_summaries to only active ordinals
-    if ordinal_summaries is not None and not ordinal_summaries.empty:
-        # Create normalized columns for filtering (same approach as above)
-        ordinal_summaries_filtered = ordinal_summaries.copy()
-        
-        # Normalize CONCEPT_ID
-        ordinal_summaries_filtered['_cid_norm'] = ordinal_summaries_filtered['CONCEPT_ID'].astype(str).str.replace('.0', '', regex=False)
-        ordinal_summaries_filtered.loc[ordinal_summaries_filtered['CONCEPT_ID'].isna(), '_cid_norm'] = None
-        
-        # Normalize HERITAGE
-        ordinal_summaries_filtered['_heritage_str'] = ordinal_summaries_filtered['HERITAGE'].astype(str)
-        ordinal_summaries_filtered.loc[ordinal_summaries_filtered['HERITAGE'].isna(), '_heritage_str'] = None
-        ordinal_summaries_filtered.loc[ordinal_summaries_filtered['_heritage_str'] == 'nan', '_heritage_str'] = None
-        
-        # Create key tuples
-        ordinal_summaries_filtered['_key'] = list(zip(
-            ordinal_summaries_filtered['_cid_norm'],
-            ordinal_summaries_filtered['_heritage_str']
-        ))
-        
-        # Filter to only active ordinals
-        ordinal_summaries_filtered = ordinal_summaries_filtered[
-            ordinal_summaries_filtered['_key'].isin(active_keys)
-        ]
-        
-        # Use DataFrame indexing with multi-index and combine with concept summaries.
-        # This avoids converting the entire DataFrame to a dictionary.
-        if not ordinal_summaries_filtered.empty:
-            ordinal_summaries_filtered = ordinal_summaries_filtered.set_index(['_cid_norm', '_heritage_str']).sort_index()
-            # Combine with concept summaries (if any)
-            if summary_lookup_df.empty:
-                summary_lookup_df = ordinal_summaries_filtered.copy()
-            else:
-                summary_lookup_df = pd.concat([summary_lookup_df, ordinal_summaries_filtered]).sort_index()
-    
-    # Build cluster summary lookup if we have cluster data
-    # Always build lookup when clustering data exists (for stats display)
-    # Only show overlay when a specific cluster is selected (not "all")
+    # Clinical IDs are shared across occurrence rows; use the complete row key.
+    summary_rows = {}
+    for table in (concept_summaries, ordinal_summaries):
+        if isinstance(table, pd.DataFrame):
+            for row in occurrence_columns(table).to_dict("records"):
+                summary_rows[concept_row_key(row)] = row
+
     show_cluster_overlay = selected_cluster is not None and selected_cluster != "all" and clustering_summary_matrix is not None
-    # Initialize cluster_summary_lookup_df for DataFrame-based lookups
-    cluster_summary_lookup_df = pd.DataFrame()
-    if clustering_summary_matrix is not None and not clustering_summary_matrix.empty:
-        # If a specific cluster is selected, filter to that cluster
-        # If "all" is selected, include all clusters (for stats, but no overlay)
-        if show_cluster_overlay:
-            # Filter to selected cluster before indexing
-            filtered_cluster = clustering_summary_matrix[clustering_summary_matrix['cluster'] == selected_cluster]
-        else:
-            # For "all", include all clusters (but won't show overlay)
-            filtered_cluster = clustering_summary_matrix
-        
-        # Use DataFrame indexing with multi-index for efficient lookups.
-        # This avoids converting the entire DataFrame to a dictionary.
-        if not filtered_cluster.empty:
-            # Normalize CONCEPT_ID and create index
-            filtered_cluster = filtered_cluster.copy()
-            filtered_cluster['_cid_norm'] = filtered_cluster['CONCEPT_ID'].astype(str).str.replace('.0', '', regex=False)
-            filtered_cluster.loc[filtered_cluster['CONCEPT_ID'].isna(), '_cid_norm'] = None
-            # Handle ORDINAL - convert to int, default to 0
-            filtered_cluster['_ordinal_int'] = filtered_cluster['ORDINAL'].fillna(0).astype(int)
-            # Set multi-index for fast lookups (sort to avoid PerformanceWarning)
-            cluster_summary_lookup_df = filtered_cluster.set_index(['_cid_norm', '_ordinal_int']).sort_index()
-    
+    cluster_rows = {}
+    if show_cluster_overlay and not clustering_summary_matrix.empty:
+        selected_rows = clustering_summary_matrix.loc[clustering_summary_matrix.cluster == selected_cluster]
+        for row in occurrence_columns(selected_rows).to_dict("records"):
+            cluster_rows[concept_row_key(row)] = row
+
     # Group by heritage - use HERITAGE_ORDER for consistency with patient mode
     has_heritage = "HERITAGE" in concept_summaries.columns
     if has_heritage:
@@ -1089,7 +833,7 @@ def create_composite_plot_from_summary(
         heritage_str = str(heritage) if heritage and pd.notna(heritage) else None
         
         # Pre-build lookup key
-        key = (cid, heritage_str)
+        key = concept_row_key(concept_row)
         
         # Pre-extract concept name
         concept_name = concept_row.get("CONCEPT_NAME", f"Concept {concept_id}")
@@ -1114,7 +858,8 @@ def create_composite_plot_from_summary(
             'concept_name': concept_name,
             'is_ordinal': is_ordinal,
             'ordinal': ordinal,
-            'original_concept_id': original_concept_id
+            'original_concept_id': original_concept_id,
+            'row': concept_row,
         })
     
     # Prepare data for plotting
@@ -1124,6 +869,7 @@ def create_composite_plot_from_summary(
     heritage_default = "ALL"
     
     for norm_concept in normalized_concepts:
+        concept_row = norm_concept['row']
         concept_id = norm_concept['concept_id']
         cid = norm_concept['cid']
         key = norm_concept['key']
@@ -1133,14 +879,13 @@ def create_composite_plot_from_summary(
         ordinal = norm_concept['ordinal']
         original_concept_id = norm_concept['original_concept_id']
         
-        # Use DataFrame indexing for efficient lookup
-        try:
-            if summary_lookup_df.empty or key not in summary_lookup_df.index:
-                continue
-            summary_row = summary_lookup_df.loc[key]
-            # Convert Series to dict for compatibility with existing code
-            summary = summary_row.to_dict()
-        except (KeyError, IndexError):
+        summary = summary_rows.get(key)
+        if summary is None:
+            continue
+
+        if timing == "first" and pd.isna(summary.get("time_median")):
+            # A suppressed first-occurrence statistic must not be replaced with
+            # all-occurrence or ordinal timing.
             continue
         
         # Parse KDE data with caching to avoid repeated JSON parsing
@@ -1161,22 +906,19 @@ def create_composite_plot_from_summary(
         else:
             display_name = concept_name
             full_concept_name = concept_name
+
+        is_merged = _mapping_is_merge(concept_mappings,
+            original_concept_id if is_ordinal else concept_id,
+            heritage if has_heritage else heritage_default,
+            concept_row.get("ABSTRACTION_LEVEL", -1))
+        if is_merged:
+            display_name += " [merged]"
         
         # Get cluster-specific stats if available
         # Always get cluster stats when clustering data exists (for display in tooltips/stats)
         # Only show overlay when a specific cluster is selected
-        cluster_stats = None
-        if not cluster_summary_lookup_df.empty:
-            # Use DataFrame indexing for efficient cluster stats lookup
-            cluster_key = (cid, ordinal)
-            try:
-                if cluster_key in cluster_summary_lookup_df.index:
-                    cluster_stats_row = cluster_summary_lookup_df.loc[cluster_key]
-                    # Convert Series to dict for compatibility
-                    cluster_stats = cluster_stats_row.to_dict()
-            except (KeyError, IndexError):
-                pass
-        
+        cluster_stats = cluster_rows.get(key)
+
         plot_data.append({
             "concept_id": concept_id,
             "_concept_id": concept_id,  # Alias used by some lookups
@@ -1194,9 +936,12 @@ def create_composite_plot_from_summary(
             "max": summary.get("time_max"),
             "count": summary.get("time_count", summary.get("patient_count", 0)),
             "is_ordinal": is_ordinal,
+            "is_merged": is_merged,
             "IS_ORDINAL": is_ordinal,  # Uppercase alias
             "ordinal": ordinal,
-            "ORDINAL": ordinal,  # Uppercase alias
+            "ORDINAL": row_occurrence(concept_row),  # Compatibility alias
+            "OCCURRENCE": row_occurrence(concept_row),
+            "ABSTRACTION_LEVEL": concept_row.get("ABSTRACTION_LEVEL", -1),
             "original_concept_id": original_concept_id,
             "ORIGINAL_CONCEPT_ID": original_concept_id,  # Uppercase alias
             # Cluster-specific stats
@@ -1213,38 +958,8 @@ def create_composite_plot_from_summary(
         )
         return fig, [], {}
     
-    # Add main_time_median for proper sorting (same as patient mode)
-    # This groups ordinals with their parent concept
-    main_concept_medians = {}
-    for item in plot_data:
-        if not item.get("is_ordinal", False):
-            # This is a main concept
-            key = (str(item["concept_id"]).replace(".0", ""), item["heritage"])
-            main_concept_medians[key] = item.get("median")
-    
-    # Add main_time_median to all items
-    for item in plot_data:
-        if item.get("is_ordinal", False):
-            # For ordinals, find their parent main concept's median
-            key = (str(item.get("original_concept_id", item["concept_id"])).replace(".0", ""), item["heritage"])
-            item["main_time_median"] = main_concept_medians.get(key, item.get("median"))
-        else:
-            # For main concepts, use their own median
-            item["main_time_median"] = item.get("median")
-            item["ordinal"] = 0  # Ensure main concepts have ordinal 0
-    
-    # Group by heritage
-    heritage_groups = {}
-    for item in plot_data:
-        h = item["heritage"] or "ALL"
-        if h not in heritage_groups:
-            heritage_groups[h] = []
-        heritage_groups[h].append(item)
-    
-    # Sort within each heritage group by main_time_median then ordinal (same as patient mode)
-    for h in heritage_groups:
-        heritage_groups[h].sort(key=lambda x: (x.get("main_time_median") or 0, x.get("ordinal") or 0))
-    
+    heritage_groups = _group_composite_rows(plot_data, "median")
+
     heritages_with_data = [h for h in heritages if h in heritage_groups]
     if not heritages_with_data:
         heritages_with_data = list(heritage_groups.keys())
@@ -1267,14 +982,17 @@ def create_composite_plot_from_summary(
     
     # Calculate figure height
     total_concepts = sum(len(items) for items in heritage_groups.values())
-    height = max(MIN_PLOT_AREA, TOP_MARGIN + BOTTOM_MARGIN + total_concepts * PIXELS_PER_CONCEPT)
+    # Plotly applies spacing once per gap. Budget every gap in the height so
+    # sparse multi-domain views retain positive row domains at any row count.
+    heritage_gaps = max(0, len(heritages_with_data) - 1) * SMALL_GAP
+    height = max(MIN_PLOT_AREA, TOP_MARGIN + BOTTOM_MARGIN + total_concepts * PIXELS_PER_CONCEPT) + heritage_gaps
     
     # Create subplot
     fig = make_subplots(
         rows=len(heritages_with_data),
         cols=1,
         shared_xaxes=True,
-        vertical_spacing=SMALL_GAP / height,
+        vertical_spacing=SMALL_GAP / height if len(heritages_with_data) > 1 else 0,
         row_heights=[len(heritage_groups.get(h, [])) for h in heritages_with_data],
         subplot_titles=[format_heritage_label(h) if h != "ALL" else "" for h in heritages_with_data]
     )
@@ -1331,15 +1049,18 @@ def create_composite_plot_from_summary(
             
             # For ordinals, use the original concept ID to look up mappings
             lookup_id = original_concept_id if is_ordinal and original_concept_id else concept_id
-            lookup_id_str = str(lookup_id).replace('.0', '') if lookup_id and '.' in str(lookup_id) else str(lookup_id) if lookup_id else None
+            lookup_id_str = _mapping_key(lookup_id)
             
             # Get mapped source concepts
             mapped_sources = []
             if lookup_id_str and concept_mappings:
-                mapped_sources = concept_mappings.get(lookup_id_str, [])
+                mapped_sources = _mapping_sources(concept_mappings, lookup_id_str,
+                                                  item.get("heritage"), item.get("ABSTRACTION_LEVEL", -1))
             
             # Build hover text
             hover_lines = [f"<b>{full_name}</b>"]
+            if item.get("is_merged"):
+                hover_lines.append("<br><b>[merged]: multiple mapped source concepts</b>")
             if mapped_sources:
                 hover_lines.append("<br><b>Mapped from:</b>")
                 for source_name in mapped_sources[:10]:  # Limit to 10 to prevent huge tooltips
@@ -1499,117 +1220,16 @@ def create_composite_plot_from_summary(
                     row=row_idx, col=1
                 )
             
-        # Add batched box traces (separated by color)
-        if box_x_batch_black:
-            fig.add_trace(
-                go.Scatter(
-                    x=box_x_batch_black,
-                    y=box_y_batch_black,
-                    fill="toself",
-                    fillcolor="rgba(0,0,0,0)",  # Transparent fill
-                    line=dict(color="black", width=0.6),
-                    mode="lines",
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                row=row_idx, col=1
-            )
-        
-        if box_x_batch_gray:
-                    fig.add_trace(
-                        go.Scatter(
-                    x=box_x_batch_gray,
-                    y=box_y_batch_gray,
-                            fill="toself",
-                    fillcolor="rgba(0,0,0,0)",  # Transparent fill
-                    line=dict(color="#666666", width=0.6),
-                            mode="lines",
-                            showlegend=False,
-                            hoverinfo="skip"
-                        ),
-                        row=row_idx, col=1
-                    )
-                    
-        # Add batched whisker traces (separated by color)
-        if whisker_min_x_batch_black:
-                        fig.add_trace(
-                go.Scatter(
-                    x=whisker_min_x_batch_black,
-                    y=whisker_min_y_batch_black,
-                    mode="lines",
-                    line=dict(color="black", width=0.6),
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                            row=row_idx, col=1
-                        )
-        
-        if whisker_min_x_batch_gray:
-                        fig.add_trace(
-                go.Scatter(
-                    x=whisker_min_x_batch_gray,
-                    y=whisker_min_y_batch_gray,
-                    mode="lines",
-                    line=dict(color="#666666", width=0.6),
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                            row=row_idx, col=1
-                        )
-                
-        if whisker_max_x_batch_black:
-                fig.add_trace(
-                    go.Scatter(
-                    x=whisker_max_x_batch_black,
-                    y=whisker_max_y_batch_black,
-                        mode="lines",
-                    line=dict(color="black", width=0.6),
-                        showlegend=False,
-                        hoverinfo="skip"
-                    ),
-                    row=row_idx, col=1
-                )
-                
-        if whisker_max_x_batch_gray:
-                fig.add_trace(
-                    go.Scatter(
-                    x=whisker_max_x_batch_gray,
-                    y=whisker_max_y_batch_gray,
-                    mode="lines",
-                    line=dict(color="#666666", width=0.6),
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                row=row_idx, col=1
-            )
-        
-        # Add batched median lines (separated by color)
-        if median_x_batch_black:
-            fig.add_trace(
-                go.Scatter(
-                    x=median_x_batch_black,
-                    y=median_y_batch_black,
-                    mode="lines",
-                    line=dict(color="black", width=1.5),
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                row=row_idx, col=1
-            )
-        
-        if median_x_batch_gray:
-            fig.add_trace(
-                go.Scatter(
-                    x=median_x_batch_gray,
-                    y=median_y_batch_gray,
-                    mode="lines",
-                    line=dict(color="#666666", width=1.5),
-                    showlegend=False,
-                    hoverinfo="skip"
-                ),
-                row=row_idx, col=1
-            )
-                
+        # Use the stored quartiles directly. No timing values are inferred from the density.
+        for y_pos, item in enumerate(items):
+            q1, q3 = item.get('q1'), item.get('q3')
+            if q1 is not None and q3 is not None:
+                color = '#666666' if item.get('is_ordinal') else '#20252A'
+                fig.add_trace(go.Scatter(
+                    x=[q1, q3], y=[y_pos, y_pos], mode='lines',
+                    line=dict(color=color, width=3), showlegend=False, hoverinfo='skip'),
+                    row=row_idx, col=1)
+
         # Add individual hover traces (required for per-concept hover text)
         for hover_data in hover_traces:
                 fig.add_trace(
@@ -1617,7 +1237,7 @@ def create_composite_plot_from_summary(
                     x=hover_data['x'],
                     y=hover_data['y'],
                         mode='markers',
-                        marker=dict(size=30, opacity=0),  # Invisible but hoverable
+                        marker=dict(size=7, color="white", line=dict(color="#20252A", width=1.3)),
                         showlegend=False,
                     hovertemplate=hover_data['hover_text'],
                         hoverlabel=dict(
@@ -1741,11 +1361,14 @@ def create_composite_plot_from_summary(
     for row_idx in range(1, len(heritages_with_data) + 1):
         fig.update_xaxes(
             range=x_range,
-            title_text="Time to Event (days)" if row_idx == len(heritages_with_data) else "",
+            title_text=("First recorded event (days)" if timing == "first"
+                        else "Time to Event (days)") if row_idx == len(heritages_with_data) else "",
             fixedrange=True,  # Disable zoom/pan
             row=row_idx,
             col=1
         )
     
+    if timing == "first":
+        fig.update_layout(meta={"timing": "first"})
     return fig, all_y_labels, heritage_groups_order
 

@@ -83,16 +83,17 @@ def _build_dashboard_column_defs(summary_mode: bool) -> List[Dict]:
         "cellEditor": "agCheckboxCellEditor",
         "editable": True,
         "sort": "desc",
+        "cellDataType": False,
+        "filter": "agTextColumnFilter",
+        "filterValueGetter": {"function": "params.data && params.data._show != null ? (params.data._show ? 'true' : 'false') : ''"},
+        "valueFormatter": {"function": "params.value == null ? '' : (params.value ? 'true' : 'false')"},
+        "filterParams": {"defaultOption": "equals", "caseSensitive": False, "trimInput": True},
     }
-    if summary_mode:
-        show_col["filter"] = "agSetColumnFilter"
-    else:
+    if not summary_mode:
         show_col.update({
             "suppressMovable": True,
             "resizable": True,
             "suppressSizeToFit": True,
-            "filter": "agSetColumnFilter",
-            "filterParams": {"values": [True, False], "buttons": ["apply", "reset"]},
         })
 
     concept_col = {
@@ -120,13 +121,25 @@ def _build_dashboard_column_defs(summary_mode: bool) -> List[Dict]:
     if not summary_mode:
         heritage_col["filterParams"] = {"caseSensitive": False, "buttons": ["apply", "reset"]}
 
+    level_col = {
+        "field": "ABSTRACTION_LEVEL",
+        "headerName": "Level",
+        "width": 100,
+        "minWidth": 90,
+        "filter": "agNumberColumnFilter",
+        "sortable": True,
+        "resizable": True,
+        "type": "numericColumn",
+    }
+
     median_col = {
-        "field": "MEDIAN_FIRST_OCCURRENCE",
-        "headerName": "Median First Occurrence (days)",
+        "field": "MEDIAN_TIME_TO_EVENT",
+        "headerName": "Median occurrence time (days)",
         "flex": 2,
         "minWidth": 200,
         "filter": "agNumberColumnFilter",
-        "valueFormatter": {"function": "params.value != null ? params.value.toFixed(1) + ' days' : ''"},
+        "valueFormatter": {"function": "params.value != null ? params.value.toFixed(1) + ' days' : 'NA'"},
+        "tooltipValueGetter": {"function": "params.value == null ? 'Unavailable or withheld' : ''"},
         "resizable": True,
         "sortable": True,
         "type": "numericColumn",
@@ -137,7 +150,8 @@ def _build_dashboard_column_defs(summary_mode: bool) -> List[Dict]:
         "flex": 2,
         "minWidth": 180,
         "filter": "agNumberColumnFilter",
-        "valueFormatter": {"function": "params.value ? params.value.toFixed(2) + '%' : ''"},
+        "valueFormatter": {"function": "params.value != null ? params.value.toFixed(2) + '%' : 'NA'"},
+        "tooltipValueGetter": {"function": "params.value == null ? 'Unavailable or withheld' : ''"},
         "resizable": True,
         "sortable": True,
         "type": "numericColumn",
@@ -148,7 +162,8 @@ def _build_dashboard_column_defs(summary_mode: bool) -> List[Dict]:
         "flex": 2,
         "minWidth": 180,
         "filter": "agNumberColumnFilter",
-        "valueFormatter": {"function": "params.value ? params.value.toFixed(2) : ''"},
+        "valueFormatter": {"function": "params.value != null ? params.value.toFixed(2) : 'NA'"},
+        "tooltipValueGetter": {"function": "params.value == null ? 'Unavailable or withheld' : ''"},
         "resizable": True,
         "sortable": True,
         "type": "numericColumn",
@@ -159,7 +174,7 @@ def _build_dashboard_column_defs(summary_mode: bool) -> List[Dict]:
         prevalence_col["filterParams"] = numeric_filter_params
         ratio_col["filterParams"] = numeric_filter_params
 
-    return [show_col, concept_col, heritage_col, median_col, prevalence_col, ratio_col]
+    return [show_col, concept_col, heritage_col, level_col, median_col, prevalence_col, ratio_col]
 
 
 def _build_dashboard_grid_options(summary_mode: bool) -> Dict:
@@ -181,10 +196,19 @@ def build_dashboard_table(
     *,
     summary_mode: bool,
 ) -> AgGrid:
+    columns = _build_dashboard_column_defs(summary_mode)
+    if any("OCCURRENCE" in row for row in dashboard_data):
+        columns.insert(2, {"field": "OCCURRENCE", "headerName": "Occurrence", "minWidth": 120,
+                           "valueFormatter": {"function": "params.value == null ? 'All' : params.value"},
+                           "filter": "agTextColumnFilter",
+                           "filterValueGetter": {"function": "params.data && params.data.OCCURRENCE != null ? '' + params.data.OCCURRENCE : 'All'"},
+                           "filterParams": {"defaultOption": "equals", "caseSensitive": False,
+                                            "trimInput": True}})
     return AgGrid(
         id="dashboard-table",
         rowData=dashboard_data,
-        columnDefs=_build_dashboard_column_defs(summary_mode),
+        columnDefs=columns,
+        getRowId="params.data._row_id",
         defaultColDef={"resizable": True, "sortable": True, "filter": True, "floatingFilter": True},
         dashGridOptions=_build_dashboard_grid_options(summary_mode),
         style={"width": "100%", "height": "calc(100vh - 250px)", "minHeight": "500px"},
@@ -215,13 +239,15 @@ def _build_description(study_description: Optional[str], *, summary_mode: bool) 
 
 
 def _build_info_text(concept_count: int, *, summary_mode: bool) -> html.Div:
-    line1 = (
-        f"Displaying {concept_count:,} concepts from pre-computed summary data."
-        if summary_mode
-        else f"Displaying {concept_count:,} concepts. Use the checkbox in the 'Show' column to toggle visibility for plotting."
-    )
     return html.Div([
-        html.P(line1, className="text-muted mb-2", style={"fontSize": "14px"}),
+        html.P("Plotted concept rows: 0.", id="plotted-concept-count", role="status",
+               className="text-muted mb-2", style={"fontSize": "14px"}),
+        html.Div([
+            html.Button("Select all filtered rows", id="select-filtered-rows-btn", n_clicks=0),
+            html.Button("Deselect all filtered rows", id="deselect-filtered-rows-btn", n_clicks=0),
+        ], style={"display": "flex", "gap": "8px", "flexWrap": "wrap", "marginBottom": "6px"}),
+        html.P("Changes checks for every grid-filter match, including other pages. Click Apply Table Selection to use them.",
+               style={"fontSize": "12px", "color": "#59636A"}),
         html.P(
             "Tip: Click filter icons in column headers for advanced filtering. Numeric columns support operators: equals, not equal, less than, greater than, in range (between), and blank.",
             className="text-muted mb-4",
@@ -229,31 +255,6 @@ def _build_info_text(concept_count: int, *, summary_mode: bool) -> html.Div:
         ),
     ], style={"marginTop": "20px", "marginBottom": "15px"})
 
-
-def _build_cluster_view_selector(summary_mode: bool) -> html.Div:
-    summary_style = {"display": "inline-block"} if summary_mode else {"display": "none"}
-    patient_style = {"display": "none"} if summary_mode else {"display": "inline-block"}
-    return html.Div([
-        html.Span("View: ", style={"fontWeight": "500", "marginRight": "10px", "color": "#666"}),
-        dcc.RadioItems(
-            id="cluster-view-selector-summary",
-            options=[{"label": "All", "value": "all"}],
-            value="all",
-            inline=True,
-            style=summary_style,
-            labelStyle={"marginRight": "15px", "cursor": "pointer"} if summary_mode else None,
-            inputStyle={"marginRight": "5px"} if summary_mode else None,
-        ),
-        dcc.RadioItems(
-            id="cluster-view-selector-patient",
-            options=[{"label": "All", "value": "all"}],
-            value="all",
-            inline=True,
-            style=patient_style,
-            labelStyle={"marginRight": "15px", "cursor": "pointer"} if not summary_mode else None,
-            inputStyle={"marginRight": "5px"} if not summary_mode else None,
-        ),
-    ], style={"display": "inline-block", "marginLeft": "30px", "verticalAlign": "middle"})
 
 
 def _build_composite_legend() -> html.Div:
@@ -298,36 +299,11 @@ def _build_composite_legend() -> html.Div:
 
     return html.Div([
         html.Div([
-            html.Span("Enrichment:", style={"fontWeight": "600", "marginRight": "8px", "color": "#555", "fontSize": "12px"}),
-            html.Span("1", style={"fontSize": "10px", "color": "#666", "marginRight": "5px", "verticalAlign": "middle"}),
-            html.Div(
-                style={
-                    "width": "100px",
-                    "height": "12px",
-                    "background": "linear-gradient(to right, #440154, #482878, #3e4989, #31688e, #26828e, #1f9e89, #35b779, #6ece58, #b5de2b, #fde725)",
-                    "borderRadius": "2px",
-                    "display": "inline-block",
-                    "verticalAlign": "middle",
-                }
-            ),
-            html.Span("100+", style={"fontSize": "10px", "color": "#666", "marginLeft": "5px", "verticalAlign": "middle"}),
-        ], style={"display": "flex", "alignItems": "center", "marginRight": "30px"}),
-        html.Div([
-            html.Span("Significance:", style={"fontWeight": "600", "marginRight": "8px", "color": "#555", "fontSize": "12px"}),
-            html.Span("*", style={"color": "#2E86AB", "fontSize": "14px", "marginRight": "3px"}),
-            html.Span("Significant", style={"fontSize": "11px", "color": "#666", "marginRight": "12px"}),
-            html.Span("*", style={"color": "#666666", "fontSize": "14px", "marginRight": "3px"}),
-            html.Span("Not significant", style={"fontSize": "11px", "color": "#666"}),
-        ], style={"display": "flex", "alignItems": "center", "marginRight": "30px"}),
-        html.Div([
-            html.Span("Median Occurrences:", style={"fontWeight": "600", "marginRight": "8px", "color": "#555", "fontSize": "12px"}),
-            html.Span("*", style={"color": "#2ECC71", "fontSize": "14px", "marginRight": "3px"}),
-            html.Span("1", style={"fontSize": "11px", "color": "#666", "marginRight": "10px"}),
-            html.Span("*", style={"color": "#F1C40F", "fontSize": "14px", "marginRight": "3px"}),
-            html.Span("2", style={"fontSize": "11px", "color": "#666", "marginRight": "10px"}),
-            html.Span("*", style={"color": "#E74C3C", "fontSize": "14px", "marginRight": "3px"}),
-            html.Span("3+", style={"fontSize": "11px", "color": "#666"}),
-        ], style={"display": "flex", "alignItems": "center", "marginRight": "30px"}),
+            html.Span("Timing: ", style={"fontWeight": "600"}),
+            html.Span("median and interquartile range. "),
+            html.Span("Prevalence: ", style={"fontWeight": "600"}),
+            html.Span("filled target and open comparison points, with enrichment below. "),
+        ], style={"fontSize": "12px", "color": "#59636A", "marginBottom": "8px"}),
         html.Div([
             html.Span("Domains:", style={"fontWeight": "600", "marginRight": "8px", "color": "#555", "fontSize": "12px"}),
             html.Span(
@@ -353,7 +329,7 @@ def _build_composite_legend() -> html.Div:
     })
 
 
-def _build_composite_section(summary_mode: bool) -> html.Div:
+def _build_composite_section(summary_mode: bool, occurrence_mode="all") -> html.Div:
     exports_enabled = is_exports_enabled()
 
     return html.Div([
@@ -364,7 +340,6 @@ def _build_composite_section(summary_mode: bool) -> html.Div:
                     id="silhouette-score-display",
                     style={"marginLeft": "15px", "color": "#666", "fontSize": "13px", "verticalAlign": "middle"},
                 ),
-                _build_cluster_view_selector(summary_mode),
             ], style={"display": "inline-block", "verticalAlign": "middle"}),
             html.Div([
                 html.Div([
@@ -407,7 +382,7 @@ def _build_composite_section(summary_mode: bool) -> html.Div:
                 ], style={"display": "flex", "gap": "8px", "justifyContent": "flex-end", "flexWrap": "wrap"}),
                 html.Div(
                     (
-                        "TSV exports active concepts. PNG saves the current composite view."
+                        "TSV exports active concepts. PNG saves the current composite view with its legend."
                         if exports_enabled
                         else "Exports are disabled for this viewer session."
                     ),
@@ -422,6 +397,21 @@ def _build_composite_section(summary_mode: bool) -> html.Div:
             "gap": "12px",
             "flexWrap": "wrap",
         }),
+        html.Div([
+            html.Div([
+                html.Label("Optional columns", style={"fontWeight": "600"}),
+                dcc.Checklist(
+                    id="composite-columns",
+                    options=[{"label": "Age", "value": "age"},
+                             {"label": "Male %", "value": "male"},
+                             {"label": "Patient clusters", "value": "clusters"}],
+                    value=["clusters"], inline=True, persistence=True, persistence_type="session",
+                    inputStyle={"marginRight": "5px"}, labelStyle={"marginRight": "18px"},
+                ),
+            ]),
+            html.Div("Select an occurrence for the whole study in the sidebar. Numbered views show that occurrence only; PNG keeps the displayed view.",
+                     style={"fontSize": "12px", "color": "#59636A", "flexBasis": "100%"}),
+        ], style={"display": "flex", "flexWrap": "wrap", "gap": "10px 24px", "marginBottom": "12px"}),
         _build_composite_legend(),
         dcc.Loading(
             type="circle",
@@ -443,6 +433,7 @@ def build_dashboard_tab(
     study_description: Optional[str],
     concept_count: int,
     summary_mode: bool,
+    occurrence_mode="all",
 ) -> dcc.Tab:
     heading = "Features Dashboard (Summary Mode)" if summary_mode else "Features Dashboard"
     heading_color = "#27ae60" if summary_mode else "#2c3e50"
@@ -454,7 +445,7 @@ def build_dashboard_tab(
             html.Div([
                 html.H3(heading, className="mb-3", style={"color": heading_color, "fontWeight": "600"}),
                 *_build_description(study_description, summary_mode=summary_mode),
-                _build_composite_section(summary_mode),
+                _build_composite_section(summary_mode, occurrence_mode),
                 _build_info_text(concept_count, summary_mode=summary_mode),
                 html.Div(
                     dashboard_table,

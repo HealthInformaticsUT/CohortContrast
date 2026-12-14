@@ -7,6 +7,13 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
+This guide inspects the bundled `lc500` example, which uses the older
+single-comparison layout. The current loader retains its compatible active
+views. For new studies with several comparators, use
+[`getDataFeatures()`](../reference/getDataFeatures.html) to select a comparison
+and occurrence explicitly; see the
+[iterative-comparison workflow](a15_iterative_comparisons.html).
+
 ```{r, include = FALSE}
 knitr::opts_chunk$set(
   collapse = TRUE,

@@ -1,6 +1,40 @@
 #' @keywords internal
 combineSelectedConcepts <- function(newConceptName, newConceptId = NULL, selectedIds = NULL, abstractionLevel = -1, data = NULL, type = "custom") {
     if(is.null(data)) return(NULL)
+    history <- data$complementaryMappingTable
+    scopedHistory <- is.data.frame(history) && "HERITAGE" %in% names(history)
+    if (hasComparisonStudy(data) || scopedHistory) {
+      level <- conceptMappingInteger(abstractionLevel, "abstractionLevel")
+      ids <- unique(conceptMappingInteger(selectedIds, "selectedIds"))
+      if (length(level) != 1L || !length(ids)) {
+        stop("Scoped concept combining requires one abstraction level and selected concept IDs.", call. = FALSE)
+      }
+      records <- if (hasComparisonStudy(data)) comparisonHierarchyRecords(data) else data$data_patients
+      available <- comparisonConceptKeys(records[records$ABSTRACTION_LEVEL == level, , drop = FALSE])
+      selected <- available[available$CONCEPT_ID %in% ids, , drop = FALSE]
+      if (!all(ids %in% selected$CONCEPT_ID)) {
+        stop("Selected concepts are missing at the requested abstraction level.", call. = FALSE)
+      }
+      if (is.null(newConceptId)) {
+        features <- data$data_features[data$data_features$ABSTRACTION_LEVEL == level &
+          data$data_features$CONCEPT_ID %in% ids, , drop = FALSE]
+        index <- which.max(as.numeric(features$PREVALENCE_DIFFERENCE_RATIO))
+        newConceptId <- if (length(index)) features$CONCEPT_ID[[index]] else ids[[1L]]
+      }
+      destination <- conceptMappingInteger(newConceptId, "newConceptId")
+      if (length(destination) != 1L) stop("newConceptId must contain one concept ID.", call. = FALSE)
+      scopes <- unique(as.character(c(selected$HERITAGE,
+        available$HERITAGE[available$CONCEPT_ID == destination])))
+      if (length(scopes) != 1L || anyNA(scopes) || !nzchar(scopes)) {
+        stop("Scoped history cannot combine ambiguous or cross-domain concepts. Use applyConceptMapping() with explicit HERITAGE.", call. = FALSE)
+      }
+      mapping <- data.frame(CONCEPT_ID = ids, NEW_CONCEPT_ID = destination,
+        NEW_CONCEPT_NAME = newConceptName, ABSTRACTION_LEVEL = level,
+        TYPE = type, stringsAsFactors = FALSE)
+      if (!is.data.frame(history) || !nrow(history) ||
+          (scopedHistory && any(!is.na(history$HERITAGE)))) mapping$HERITAGE <- scopes
+      return(applyConceptMapping(data, mapping))
+    }
     assertPackagesAvailable("reshape2", "concept aggregation in combineSelectedConcepts()")
 
     # TODO: make tests modular and apply
@@ -255,14 +289,53 @@ combineSelectedConcepts <- function(newConceptName, newConceptId = NULL, selecte
 
 #' Function for automatically combining concepts by hierarchy mapping
 #'
-#' @param data CohortContrastObject
-#' @param abstractionLevel abstraction level to use for mapping
-#' @param minDepthAllowed integer for restricting the mapping, if a concept is part of a hierarchy tree then minDepthAllowed value will prune the tree from said depth value upwards
-#' @param allowOnlyMinors allows only mappping if child has smaller prevalence than parent
+#' @param data A CohortContrastObject, including a study with named comparisons.
+#' @param abstractionLevel Abstraction level to use for mapping.
+#' @param minDepthAllowed Non-negative integer restricting eligible concepts to
+#'   this minimum depth in the available hierarchy. Zero allows root concepts.
+#' @param allowOnlyMinors Whether to merge a child only when its current target
+#'   patient prevalence is less than or equal to the parent's original prevalence,
+#'   frozen before automatic hierarchy mapping. Defaults to `TRUE`. Explicit
+#'   `FALSE` disables this prevalence restriction.
 #' @return A CohortContrastObject with hierarchy-based concept merges applied.
 #'   The returned object keeps the same overall structure as the input, while
 #'   updating the patient-, feature-, and cohort-level tables together with the
 #'   complementary mapping table to reflect the executed hierarchy mappings.
+#' @details
+#' For a study with named comparisons, each iteration plans one common mapping
+#' from the retained canonical target and all comparators. Merges stay within
+#' each HERITAGE and abstraction level, so shared visit-occurrence and
+#' visit-detail concept IDs remain independent. Parents must already be present
+#' in that same domain and level. The target prevalence criterion uses the full
+#' shared target, independently of the active comparator, its target subset or
+#' the selected occurrence analysis.
+#'
+#' Mapping proceeds through the nearest observed parents, with each lower step
+#' applied before the combined concept is considered at the next step. An
+#' observed intermediate cannot be skipped; a vocabulary-only intermediate may
+#' be skipped to the next observed ancestor. If several incomparable parents
+#' are available, the nearest separation is used; equal-distance eligible ties
+#' prefer greater original target prevalence, then the lower concept ID.
+#'
+#' The original observed parent links and original target patient counts are
+#' retained in `data$target$hierarchyMappingState`, including after saving and
+#' loading. Parent growth cannot raise a merge threshold. A failed intermediate
+#' step stays blocked even if its parent later merges into a broader ancestor.
+#' The lower concept's current patient union is tested at each successful step.
+#' New concept keys introduced later receive their own first-seen baseline;
+#' existing baselines and routes are retained. The protected rule is the default.
+#'
+#' Baselines start from the patient study supplied to the first call, not from
+#' inaccessible source records. To apply this rule to a study mapped by an older
+#' version, restore its pre-hierarchy patient study first. Earlier merges cannot
+#' be undone by this function.
+#'
+#' The mapping is applied to the shared target and every comparator, and each
+#' comparison's statistics and selection are recalculated. Raw event lists are
+#' merged before occurrence ranking. The active comparison, occurrence selection
+#' and removal log are retained. The input is unchanged and no files are written.
+#' Existing ambiguous mixtures of scoped and unscoped mapping history are
+#' rejected; use explicit heritage-scoped mappings or a pre-mapping study.
 #' @examples
 #' study <- structure(
 #'   list(
@@ -338,129 +411,101 @@ combineSelectedConcepts <- function(newConceptName, newConceptId = NULL, selecte
 #' combined$data_features
 #' combined$complementaryMappingTable
 #' @export
-automaticHierarchyCombineConcepts <- function(data, abstractionLevel = -1, minDepthAllowed = 0, allowOnlyMinors = FALSE) {
-
-  concept_table = data.table::as.data.table(data$conceptsData$concept)
-  concept_ancestor = data.table::as.data.table(data$conceptsData$concept_ancestor)
-
-  concept_ancestor_summarised_descendants = concept_ancestor %>%
-    dplyr::filter(ancestor_concept_id != descendant_concept_id) %>%
-    dplyr::group_by(descendant_concept_id) %>%
-    dplyr::summarise(distToRoot = max(min_levels_of_separation)) %>%
-    dplyr::select(concept_id = descendant_concept_id, distToRoot)
-
-  concept_ancestor_summarised_roots = concept_ancestor %>%
-    dplyr::filter(ancestor_concept_id != descendant_concept_id) %>%
-    dplyr::pull(ancestor_concept_id) %>% unique() %>% setdiff(concept_ancestor_summarised_descendants$concept_id) %>%
-    tibble::as_tibble()
-  colnames(concept_ancestor_summarised_roots) = c("concept_id")
-  concept_ancestor_summarised_roots$distToRoot = 0
-
-  concept_ancestor_summarised_alone = concept_ancestor %>%
-    dplyr::filter(ancestor_concept_id == descendant_concept_id,
-                  !(ancestor_concept_id %in% concept_ancestor_summarised_roots$concept_id),
-                  !(ancestor_concept_id %in% concept_ancestor_summarised_descendants$concept_id)) %>%
-    dplyr::select(concept_id = ancestor_concept_id) %>%
-    dplyr::mutate(distToRoot = 999999999)
-
-  concept_ancestor_allowed = rbind(concept_ancestor_summarised_descendants, concept_ancestor_summarised_roots, concept_ancestor_summarised_alone) %>%
-    dplyr::filter(distToRoot >= minDepthAllowed) %>% dplyr::pull(concept_id)
-
-  counter <- 1
-
-  while (TRUE) {
-    cli::cli_alert_warning(paste0("Automatic hierarchy mapping iteration ", counter))
-
-    data_features = data$data_features %>% dplyr::filter(ABSTRACTION_LEVEL == abstractionLevel,
-                                                         CONCEPT_ID %in% concept_ancestor_allowed)
-    counter = counter + 1
-
-    mappingTable <- getAncestorMappings(
-      active_concept_ids = data_features %>% dplyr::pull(CONCEPT_ID) %>% intersect(concept_ancestor_allowed),
-      concept_table = concept_table,
-      concept_ancestor = concept_ancestor
-    )
-
-    if (allowOnlyMinors) {
-      prevalence_lookup <- data_features %>%
-        dplyr::select(CONCEPT_ID, TARGET_SUBJECT_PREVALENCE)
-
-      mappingtable_filtered <- mappingTable %>%
-        tidyr::unnest_longer(CONCEPT_IDS, indices_include = TRUE) %>%
-        dplyr::rename(child_id = CONCEPT_IDS, idx = CONCEPT_IDS_id) %>%
-        dplyr::mutate(child_name = purrr::map2_chr(CONCEPT_NAMES, idx, ~ .x[.y])) %>%
-
-        # Add prevalence info
-        dplyr::left_join(prevalence_lookup, by = c("PARENT_ID" = "CONCEPT_ID")) %>%
-        dplyr::rename(parent_prevalence = TARGET_SUBJECT_PREVALENCE) %>%
-        dplyr::left_join(prevalence_lookup, by = c("child_id" = "CONCEPT_ID")) %>%
-        dplyr::rename(child_prevalence = TARGET_SUBJECT_PREVALENCE) %>%
-
-        # Filter rows where child prevalence is not greater than parent
-        dplyr::filter(
-          is.na(child_prevalence) |
-            is.na(parent_prevalence) |
-            child_prevalence <= parent_prevalence
-        ) %>%
-
-        # Group back to original list structure
-        dplyr::group_by(PARENT_ID, PARENT_NAME) %>%
-        dplyr::summarise(
-          CONCEPT_IDS = list(child_id),
-          CONCEPT_NAMES = list(child_name),
-          .groups = "drop"
-        ) %>%
-        dplyr::rowwise() %>%
-        dplyr::mutate(COUNT = length(CONCEPT_IDS)) %>%
-        dplyr::filter(COUNT > 1) %>%
-        dplyr::select(PARENT_ID, PARENT_NAME, COUNT, CONCEPT_IDS, CONCEPT_NAMES)
-
-      mappingTable <- as.data.frame(mappingtable_filtered)
-    }
-
-    mappingsToExecute <- filterHeritagePriorityMappings(mappingTable)
-
-    if(nrow(mappingsToExecute) == 0){
-      break
-    }
-
-    # Explicit for loop replaces apply
-    for (i in seq_len(nrow(mappingsToExecute))) {
-      row <- mappingsToExecute[i, ]
-      selected_parent_id <- as.numeric(row[['PARENT_ID']])
-      selected_concept_ids <- as.numeric(unlist(row[['CONCEPT_IDS']]))
-      selected_concept_ids <- selected_concept_ids[selected_concept_ids != selected_parent_id]
-
-      if (length(selected_concept_ids) == 0) {
-        next
-      }
-
-      if (!any(is.na(selected_concept_ids))) {
-        selected_parent_name <- as.character(row[['PARENT_NAME']])
-
-        data <- combineSelectedConcepts(
-          newConceptName = selected_parent_name,
-          newConceptId = selected_parent_id,
-          selectedIds = selected_concept_ids,
-          abstractionLevel = abstractionLevel,
-          data = data,
-          type = "hierarchy"
-        )
-      }
-    }
-  }
-
-
-  return(data)
+automaticHierarchyCombineConcepts <- function(data, abstractionLevel = -1, minDepthAllowed = 0, allowOnlyMinors = TRUE) {
+  automaticComparisonHierarchy(data, abstractionLevel, minDepthAllowed, allowOnlyMinors)
 }
 
 
-#' Function for automatically combining concepts by hierarchy mapping
+# Named studies plan against canonical evidence, independently of the selected
+# comparison or occurrence projection. Applying each plan through the public
+# mapping wrapper recalculates every branch before returning the new study.
+comparisonHierarchyRecords <- function(data) {
+  tables <- c(list(data$target$data_patients), lapply(sort(names(data$comparisons)), function(name) {
+    data$comparisons[[name]]$control$data_patients
+  }))
+  as.data.frame(dplyr::bind_rows(tables))
+}
+
+comparisonHierarchyAllowedConcepts <- function(ancestors, minDepthAllowed) {
+  nonself <- ancestors[ancestors$ancestor_concept_id != ancestors$descendant_concept_id, , drop = FALSE]
+  descendants <- nonself %>%
+    dplyr::group_by(.data$descendant_concept_id) %>%
+    dplyr::summarise(distToRoot = max(.data$min_levels_of_separation), .groups = "drop") %>%
+    dplyr::rename(concept_id = "descendant_concept_id")
+  rootIds <- setdiff(unique(nonself$ancestor_concept_id), descendants$concept_id)
+  roots <- data.frame(concept_id = rootIds, distToRoot = rep(0, length(rootIds)))
+  aloneIds <- unique(ancestors$ancestor_concept_id[ancestors$ancestor_concept_id == ancestors$descendant_concept_id])
+  aloneIds <- setdiff(aloneIds, c(roots$concept_id, descendants$concept_id))
+  alone <- data.frame(concept_id = aloneIds, distToRoot = rep(999999999, length(aloneIds)))
+  depths <- dplyr::bind_rows(descendants, roots, alone)
+  depths$concept_id[depths$distToRoot >= minDepthAllowed]
+}
+
+automaticComparisonHierarchy <- function(data, abstractionLevel = -1, minDepthAllowed = 0, allowOnlyMinors = TRUE) {
+  levels <- unique(conceptMappingInteger(abstractionLevel, "abstractionLevel"))
+  if (!length(levels)) stop("abstractionLevel must contain at least one level.", call. = FALSE)
+  if (!is.numeric(minDepthAllowed) || length(minDepthAllowed) != 1L ||
+      !is.finite(minDepthAllowed) || minDepthAllowed < 0 || minDepthAllowed != trunc(minDepthAllowed)) {
+    stop("minDepthAllowed must be one non-negative integer.", call. = FALSE)
+  }
+  if (!is.logical(allowOnlyMinors) || length(allowOnlyMinors) != 1L || is.na(allowOnlyMinors)) {
+    stop("allowOnlyMinors must be TRUE or FALSE.", call. = FALSE)
+  }
+  result <- ensureComparisonStudy(data)
+  ancestors <- result$conceptsData$concept_ancestor
+  required <- c("ancestor_concept_id", "descendant_concept_id", "min_levels_of_separation")
+  if (!is.data.frame(ancestors) || !all(required %in% names(ancestors))) {
+    stop("Hierarchy mapping requires conceptsData$concept_ancestor with ancestor, descendant and separation columns.", call. = FALSE)
+  }
+  ancestors <- as.data.frame(data.table::copy(ancestors))
+  for (column in required) ancestors[[column]] <- conceptMappingInteger(ancestors[[column]], column)
+  if (any(ancestors$min_levels_of_separation < 0)) {
+    stop("Hierarchy separation values must be non-negative.", call. = FALSE)
+  }
+  allowed <- comparisonHierarchyAllowedConcepts(ancestors, minDepthAllowed)
+  totalTarget <- dplyr::n_distinct(result$target$data_initial$SUBJECT_ID)
+  if (!totalTarget) stop("Hierarchy mapping requires target cohort membership.", call. = FALSE)
+
+  records <- comparisonHierarchyRecords(result)
+  records <- records[records$ABSTRACTION_LEVEL %in% levels, , drop = FALSE]
+  if (!nrow(records)) return(result)
+  if (anyNA(records$HERITAGE) || any(!nzchar(as.character(records$HERITAGE)))) {
+    stop("Hierarchy mapping requires a non-missing HERITAGE for every active concept.", call. = FALSE)
+  }
+  available <- comparisonConceptKeys(records)
+  if (anyDuplicated(comparisonKey(available))) {
+    stop("An active concept has conflicting current names within its abstraction level and HERITAGE.", call. = FALSE)
+  }
+  state <- prepareHierarchyState(result, available, ancestors, totalTarget)
+  if (is.null(result$target$hierarchyMappingState) &&
+      !any(state$edges$CHILD_ID %in% allowed & state$edges$PARENT_ID %in% allowed)) return(result)
+  result$target$hierarchyMappingState <- state
+
+  repeat {
+    records <- comparisonHierarchyRecords(result)
+    records <- records[records$ABSTRACTION_LEVEL %in% levels, , drop = FALSE]
+    available <- comparisonConceptKeys(records)
+    before <- nrow(available)
+    available$TARGET_SUBJECT_COUNT <- hierarchyTargetCounts(result, available)
+    plan <- planHierarchyStep(available, state, allowed, allowOnlyMinors)
+    if (is.null(plan) || !nrow(plan)) break
+    result <- applyConceptMapping(result, plan)
+    afterRecords <- comparisonHierarchyRecords(result)
+    after <- length(unique(comparisonKey(afterRecords[afterRecords$ABSTRACTION_LEVEL %in% levels, , drop = FALSE])))
+    if (after >= before) {
+      stop("Hierarchy mapping did not reduce active concept keys; no result was returned.", call. = FALSE)
+    }
+  }
+  result
+}
+
+
+#' Combine concepts using patient-level correlation
 #'
 #' @param data CohortContrastObject
 #' @param abstractionLevel abstraction level to use for mapping
 #' @param minCorrelation minimum correlation to use for automatic concept combining
-#' @param maxDaysInBetween minimum days between concepts to use for automatic concept combining
+#' @param maxDaysInBetween maximum median days between concepts for automatic concept combining
 #' @param heritageDriftAllowed boolean for allowing heritage drift (combining concepts from differing heritages)
 #' @return A CohortContrastObject with correlation-based concept merges applied.
 #'   The returned object keeps the same overall structure as the input, while

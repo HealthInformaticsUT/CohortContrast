@@ -62,6 +62,16 @@ def build_help_tab_content() -> html.Div:
                         html.Td("All tabs and plots are scoped to the selected study.", style=table_cell_style),
                     ]),
                     html.Tr([
+                        html.Td("Comparison", style=table_cell_style),
+                        html.Td("Selects a named comparator for the current study.", style=table_cell_style),
+                        html.Td("Available saved comparisons can be viewed separately in patient and summary modes.", style=table_cell_style),
+                    ]),
+                    html.Tr([
+                        html.Td("Cluster view (Dashboard / Trajectories)", style=table_cell_style),
+                        html.Td("Selects All or one cluster for those two tabs.", style=table_cell_style),
+                        html.Td("The control persists above the tabs; changing the study, comparison or occurrence resets its context.", style=table_cell_style),
+                    ]),
+                    html.Tr([
                         html.Td("Sidebar toggle", style=table_cell_style),
                         html.Td("Collapses or expands the left navigation and filter panel.", style=table_cell_style),
                         html.Td("Use to maximise horizontal space for wide plots and tables.", style=table_cell_style),
@@ -92,7 +102,22 @@ def build_help_tab_content() -> html.Div:
                     html.Tr([
                         html.Td("Apply Table Selection", style=table_cell_style),
                         html.Td("Commits manual row visibility edits from the Dashboard table.", style=table_cell_style),
-                        html.Td("Use after interactive inclusion or exclusion via the Show checkbox column.", style=table_cell_style),
+                        html.Td("Edits are applied only when you click this button; sidebar thresholds are not reapplied.", style=table_cell_style),
+                    ]),
+                    html.Tr([
+                        html.Td("Apply Filters to Selection", style=table_cell_style),
+                        html.Td("Intersects checked rows with the current sidebar criteria.", style=table_cell_style),
+                        html.Td("Unlike Apply Filters, it cannot add an unchecked concept.", style=table_cell_style),
+                    ]),
+                    html.Tr([
+                        html.Td("Select all filtered rows / Deselect all filtered rows", style=table_cell_style),
+                        html.Td("Edits Show checks for every grid-filter match, including other pages.", style=table_cell_style),
+                        html.Td("Nonmatching checks are preserved. Apply Table Selection commits these edits.", style=table_cell_style),
+                    ]),
+                    html.Tr([
+                        html.Td("Occurrences", style=table_cell_style),
+                        html.Td("Selects all retained occurrences or one numbered occurrence per patient.", style=table_cell_style),
+                        html.Td("Applies to the analysis, tables, plots and exports within the extracted study window. Ordinal Progression still compares all available ranks.", style=table_cell_style),
                     ]),
                     html.Tr([
                         html.Td("Heritage Types", style=table_cell_style),
@@ -112,7 +137,7 @@ def build_help_tab_content() -> html.Div:
                     html.Tr([
                         html.Td("Show ordinal data rows...", style=table_cell_style),
                         html.Td("Shows or hides ordinal occurrences linked to active main concepts.", style=table_cell_style),
-                        html.Td("Useful for progression analyses (1st, 2nd, 3rd occurrence, etc.).", style=table_cell_style),
+                        html.Td("Adds numbered subrows only in the all-occurrences analysis; a numbered study view remains that occurrence only.", style=table_cell_style),
                     ]),
                     html.Tr([
                         html.Td("Cluster Prevalence (%)", style=table_cell_style),
@@ -141,6 +166,46 @@ def build_help_tab_content() -> html.Div:
                     ]),
                 ]),
             ], style={"width": "100%", "borderCollapse": "collapse", "fontSize": "13px"})
+        ], style=section_style),
+
+        html.Div([
+            html.H4("Composite Plot Interpretation", style={"color": "#2c3e50", "fontWeight": "600", "marginBottom": "10px"}),
+            html.Ul([
+                html.Li([
+                    html.Strong("Event occurrence panel: "),
+                    "Read the time axis relative to its labelled day 0. For example, an event one day before diagnosis is day -1 if diagnosis is day 0, but day 89 if day 0 is the start of a 90-day pre-diagnosis window. "
+                    "Use the plot's Day 0 = ... label when present. An older study without a recorded origin requires its extraction settings; this guide cannot establish that origin."
+                ]),
+                html.Li([
+                    html.Strong("Prevalence and enrichment: "),
+                    "Filled points show target-cohort prevalence and open points show comparison-cohort prevalence. The number below each pair is the enrichment ratio. A selected cluster adds a diamond; hover shows its prevalence and enrichment against the same comparator. Zero, infinity and unavailable estimates remain distinct, and small positive ratios are not rounded to zero. Prevalence labels are rounded, while hover values retain their precision."
+                ]),
+                html.Li([
+                    html.Strong("Patient clusters: "),
+                    "The printed percentage is absolute cluster prevalence; color shows the difference from overall target prevalence, blue below and orange above. Hover shows both prevalences and their percentage-point difference: 30% versus 20% is +10 percentage points. "
+                    "Median occurrence count and timing appear when available, with extra details on hover in narrow cells. Frequency is the median number of distinct retained event times among concept-positive patients with known timing; it excludes patients without the concept. Missing or withheld detail is NA, not zero. Numbered rows use their own occurrence and timing uses the current time origin. Whole percentages are display rounding, so 0% can represent a small nonzero value."
+                ]),
+                html.Li([
+                    html.Strong("Optional Age and Male % columns: "),
+                    "Show concept-level means or proportions and available 95% confidence intervals. Dotted reference lines mark the corresponding target-cohort means."
+                ]),
+                html.Li([
+                    html.Strong("Merged concepts: "),
+                    "A [merged] label means at least two distinct recorded source concept IDs map to that row in the same domain and abstraction level. Hover retains the source mapping details; a one-to-one mapping is not a merge."
+                ]),
+                html.Li([
+                    html.Strong("Downloads and row count: "),
+                    "The count below the composite reports plotted concept rows, including displayed ordinal rows. Export Active Concepts (TSV) downloads active rows and metrics; the PNG download retains the displayed columns, ordering and legend."
+                ]),
+                html.Li([
+                    html.Strong("Domain colors: "),
+                    "Identify the OMOP/domain family for each concept, matching the Domains legend."
+                ]),
+                html.Li([
+                    html.Strong("Cluster overlay: "),
+                    "When a cluster is selected, overlays the selected cluster distribution against the overall/background distribution."
+                ]),
+            ], style={"paddingLeft": "20px", "lineHeight": "1.6", "marginBottom": "0"})
         ], style=section_style),
 
         html.Div([
@@ -184,10 +249,16 @@ def build_help_tab_content() -> html.Div:
                             style=table_cell_style
                         ),
                         html.Td(
-                            "If an ordinal row is shown, its main concept is forced to shown. "
-                            "Showing a main concept does not auto-show ordinals.",
+                            "Keeps the exact checkbox selection without reapplying sidebar thresholds, Top N or cluster-prevalence limits. "
+                            "Ordinal subrows are plotted with their selected parent; selecting a parent does not auto-select its subrows.",
                             style=table_cell_style
                         ),
+                    ]),
+                    html.Tr([
+                        html.Td("Apply Filters to Selection", style=table_cell_style),
+                        html.Td("Applies sidebar criteria only within the checked rows of the current occurrence view.", style=table_cell_style),
+                        html.Td("Can remove selected rows but cannot add unchecked rows.", style=table_cell_style),
+                        html.Td("For two checked concepts where one fails a raised threshold, Apply Table Selection keeps both; this button keeps only the passing one.", style=table_cell_style),
                     ]),
                     html.Tr([
                         html.Td("Recluster", style=table_cell_style),
@@ -214,7 +285,8 @@ def build_help_tab_content() -> html.Div:
                 ),
                 html.Ul([
                     html.Li("Apply Filters after manual table edits will replace those edits with filter-derived visibility."),
-                    html.Li("Apply Table Selection after filtering can be used to make additional manual refinements."),
+                    html.Li("Editing individual or filtered bulk checks does not update the Dashboard composite until applied. Grid text filters alone do not change Show checks."),
+                    html.Li("Apply Table Selection keeps the checked rows exactly; Apply Filters to Selection narrows them using the sidebar criteria."),
                     html.Li("Cluster-count changes alone do not re-run clustering; use Recluster (patient mode) or Apply Filters (summary mode)."),
                     html.Li("When clustering scope is Active concepts only, reclustering uses only rows currently shown in the Dashboard table."),
                 ], style={"paddingLeft": "20px", "lineHeight": "1.55", "marginBottom": "0"})
@@ -227,17 +299,20 @@ def build_help_tab_content() -> html.Div:
                 html.Li([
                     html.Strong("Dashboard: "),
                     "Primary analytic workspace combining the composite plot with a feature table. "
-                    "Use cluster view selectors, plot legends (enrichment, significance, median occurrences), and the Show column to curate active concepts."
+                    "Use cluster view selectors and the Show column to choose concepts. Cluster cells show prevalence, coloured blue below and orange above target-cohort prevalence. Age and sex summaries are available in Demographics."
                 ]),
                 html.Li([
                     html.Strong("Trajectories: "),
-                    "Compares concept ordering shifts against overall ordering. "
+                    "Compares concept ordering shifts against overall ordering, retaining separate rows for each domain, abstraction level and occurrence even when concept IDs match. "
                     "Row-order modes (Overall order, Top movers, Most stable) support stability-focused interpretation."
                 ]),
                 html.Li([
                     html.Strong("Overlap: "),
-                    "Visualises pairwise concept co-occurrence structure and associated tabular summaries. "
-                    "Use group selection to compare overall versus cluster-specific overlap behaviour."
+                    "The upper heatmap triangle shows phi correlation, the lower triangle shows the overlap coefficient (patients with both concepts divided by the smaller concept's patient count), and the diagonal shows prevalence in the selected group. "
+                    "An overlap coefficient of 1 means every patient with the less common concept also had the other concept. It does not mean the two concepts were equally common. "
+                    "The table and lower-triangle hover show Co-occur (n) and Smaller concept (n); unavailable or withheld values are NA. Hover on the diagonal for patient counts when permitted. "
+                    "Click a cell to follow the row's concept across both its row and its corresponding column. Selection follows concept identity through reordering and clears if the concept leaves the view. A new click replaces it. "
+                    "Use group selection for overall or cluster-specific values. Pair sorting starts by absolute phi correlation. The clustering concept limit does not restrict new Overlap exports. Diagonals cover all retained rows. Pair coverage defaults to 500 rows, with main rows first; configure overlapConceptLimit and overlapOccurrences when calling precomputeSummary in R. Inf removes the limit. Explicit occurrence requests include main rows plus the chosen available ranks and fail if the limit is too small. A Not computed in saved summary value can identify an unrequested row or a pair outside saved coverage; it is distinct from a withheld statistic. Re-export from patient data to change coverage."
                 ]),
                 html.Li([
                     html.Strong("Demographics: "),
@@ -245,7 +320,7 @@ def build_help_tab_content() -> html.Div:
                 ]),
                 html.Li([
                     html.Strong("Mappings: "),
-                    "Audits concept mapping output, including source concept, mapped concept, and mapping type."
+                    "Patient-level studies can merge selected concepts within one domain and abstraction level. Each merge uses the R mapping pipeline to refresh every comparator and occurrence view in a private session draft. The original study is unchanged. Use Save Study State Copy with a new folder to keep the complete mapped study before closing the viewer. Summary mode remains read-only because aggregate counts cannot reconstruct patient unions. The matching R backend must be available; otherwise the controls explain why merging is unavailable."
                 ]),
                 html.Li([
                     html.Strong("Help: "),
@@ -255,4 +330,3 @@ def build_help_tab_content() -> html.Div:
         ], style=section_style),
 
     ], style={"padding": "20px", "maxWidth": "1200px"})
-

@@ -8,6 +8,7 @@ import time
 import re
 import platform
 import subprocess
+import uuid
 
 import numpy as np
 import pandas as pd
@@ -25,6 +26,18 @@ from utils.helpers import (
 
 _TARGET_COHORT_LABELS = {"target", "2"}
 _CONTROL_COHORT_LABELS = {"control", "1"}
+
+_MAPPING_READ_ONLY = (
+    "Mapping is read-only for this study. Use R applyConceptMapping() followed by "
+    "saveCohortContrastStudy() to apply mappings and save the complete study "
+    "with updated statistics, comparisons, and occurrence views."
+)
+
+_MAPPING_EDITABLE = (
+    "Merges update this working study in memory, including every comparator and occurrence view. "
+    "Changes remain unsaved and cluster assignments are retained. "
+    "Use Save Study State Copy to write a complete study to a new folder."
+)
 
 
 def _base_concept_id_int(value) -> Optional[int]:
@@ -94,7 +107,7 @@ def _build_heritage_options(dashboard_data: Optional[List[Dict]]) -> List[Dict]:
 def _selected_map_rows(candidate_rows: Optional[List[Dict]]) -> List[Dict]:
     if not isinstance(candidate_rows, list):
         return []
-    return [row for row in candidate_rows if bool(row.get("_map", False))]
+    return [row for row in candidate_rows if (str(row.get("_map", False)).strip().lower() in {"true", "1"})]
 
 
 def _active_main_rows(dashboard_data: Optional[List[Dict]]) -> List[Dict]:
@@ -136,21 +149,66 @@ def _parse_source_concept_ids(value) -> List[str]:
     return [normalize_concept_id(part) for part in parts]
 
 
+
+def _preview_scope_message(dashboard_data, parquet_data=None):
+    """CID-only legacy suggestions cannot distinguish multiple clinical families."""
+    candidates = _active_main_rows(dashboard_data)
+    selected_ids = {normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
+                    for row in candidates}
+    selected_ids.discard("")
+    if not selected_ids:
+        return None
+    families = {cid: set() for cid in selected_ids}
+
+    def scope_value(value, default=""):
+        if value is None or pd.isna(value):
+            return default
+        return normalize_concept_id(value)
+
+    def add_rows(rows):
+        for row in rows:
+            cid = normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
+            if cid in families:
+                families[cid].add((scope_value(row.get("HERITAGE")),
+                                   scope_value(row.get("ABSTRACTION_LEVEL"), "-1")))
+
+    # Include hidden dashboard families: selecting one domain must not hide a
+    # conflicting domain from this CID-only preview's safety check.
+    add_rows(row for row in (dashboard_data or []) if not _is_ordinal(row))
+    patients = (parquet_data or {}).get("data_patients", pd.DataFrame())
+    if isinstance(patients, pd.DataFrame) and not patients.empty and "CONCEPT_ID" in patients:
+        # The loaded selected occurrence is authoritative. Canonical All records
+        # would pool ranks and can introduce families absent from this view.
+        patients = _cohort_filter_target(patients)
+        columns = [column for column in ("CONCEPT_ID", "HERITAGE", "ABSTRACTION_LEVEL") if column in patients]
+        add_rows(patients[columns].to_dict("records"))
+    if any(len(values) > 1 for values in families.values()):
+        return ("No suggestions computed: a candidate concept ID occurs in multiple domains or abstraction levels. "
+                "These legacy previews cannot keep those clinical scopes separate. "
+                "Use scoped manual selection in Candidates, or R applyConceptMapping() with HERITAGE and "
+                "ABSTRACTION_LEVEL, then saveCohortContrastStudy().")
+    return None
+
+
 def _load_concept_ancestor_table(parquet_data: Dict, selected_study: str, data_dir: Path) -> pd.DataFrame:
     cached = parquet_data.get("concepts_concept_ancestor", pd.DataFrame())
     if isinstance(cached, pd.DataFrame) and not cached.empty:
         return cached
 
-    path = data_dir / selected_study / "concepts_concept_ancestor.parquet"
-    if not path.exists():
-        return pd.DataFrame()
-    try:
-        loaded = pd.read_parquet(path)
-    except Exception:
-        return pd.DataFrame()
-
-    parquet_data["concepts_concept_ancestor"] = loaded
-    return loaded
+    folders = [parquet_data.get("_comparison_root"), parquet_data.get("_disease_folder"), data_dir / selected_study]
+    for folder in folders:
+        if folder is None:
+            continue
+        path = Path(folder) / "concepts_concept_ancestor.parquet"
+        if not path.exists():
+            continue
+        try:
+            loaded = pd.read_parquet(path)
+        except Exception:
+            continue
+        parquet_data["concepts_concept_ancestor"] = loaded
+        return loaded
+    return pd.DataFrame()
 
 
 def _build_hierarchy_suggestions(
@@ -160,6 +218,8 @@ def _build_hierarchy_suggestions(
     allow_only_minors: bool = True,
 ) -> List[Dict]:
     if not isinstance(dashboard_data, list) or concept_ancestor_df.empty:
+        return []
+    if _preview_scope_message(dashboard_data):
         return []
 
     candidates = _active_main_rows(dashboard_data)
@@ -227,6 +287,7 @@ def _build_hierarchy_suggestions(
         selected_ids = [ancestor_id] + sorted(set(group["__desc"].tolist()))
         parent_prev = _to_float(parent_row.get("TARGET_SUBJECT_PREVALENCE"), default=0.0)
         parent_heritage = str(parent_row.get("HERITAGE") or "")
+        parent_level = normalize_concept_id(parent_row.get("ABSTRACTION_LEVEL", -1))
 
         selected_ids_filtered: List[str] = []
         for cid in selected_ids:
@@ -234,6 +295,8 @@ def _build_hierarchy_suggestions(
             if row is None:
                 continue
             if parent_heritage and str(row.get("HERITAGE") or "") != parent_heritage:
+                continue
+            if normalize_concept_id(row.get("ABSTRACTION_LEVEL", -1)) != parent_level:
                 continue
             if allow_only_minors and cid != ancestor_id:
                 if _to_float(row.get("TARGET_SUBJECT_PREVALENCE"), default=0.0) > parent_prev:
@@ -265,9 +328,10 @@ def _build_hierarchy_suggestions(
         suggestions.append(
             {
                 "_map": False,
-                "NEW_CONCEPT_ID": int(new_concept_id_int),
+                "NEW_CONCEPT_ID": str(new_concept_id_int),
                 "NEW_CONCEPT_NAME": new_concept_name,
                 "HERITAGE": parent_heritage,
+                "ABSTRACTION_LEVEL": int(parent_level),
                 "SOURCE_CONCEPT_IDS": ",".join(selected_ids_filtered),
                 "SOURCE_CONCEPT_NAMES": source_names_text,
                 "N_CONCEPTS": len(selected_ids_filtered),
@@ -288,6 +352,8 @@ def _build_correlation_suggestions(
     heritage_drift_allowed: bool = False,
 ) -> List[Dict]:
     if not isinstance(dashboard_data, list):
+        return []
+    if _preview_scope_message(dashboard_data, parquet_data):
         return []
 
     candidates = _active_main_rows(dashboard_data)
@@ -373,6 +439,10 @@ def _build_correlation_suggestions(
 
         heritage1 = str(row1.get("HERITAGE") or "")
         heritage2 = str(row2.get("HERITAGE") or "")
+        level1 = normalize_concept_id(row1.get("ABSTRACTION_LEVEL", -1))
+        level2 = normalize_concept_id(row2.get("ABSTRACTION_LEVEL", -1))
+        if level1 != level2:
+            continue
         if not heritage_drift_allowed and heritage1 != heritage2:
             continue
 
@@ -399,9 +469,10 @@ def _build_correlation_suggestions(
         suggestions.append(
             {
                 "_map": False,
-                "NEW_CONCEPT_ID": int(new_concept_id_int),
+                "NEW_CONCEPT_ID": str(new_concept_id_int),
                 "NEW_CONCEPT_NAME": new_concept_name,
                 "HERITAGE": str(primary_row.get("HERITAGE") or heritage1 or heritage2),
+                "ABSTRACTION_LEVEL": int(level1),
                 "SOURCE_CONCEPT_IDS": f"{cid1},{cid2}",
                 "SOURCE_CONCEPT_NAMES": f"{str(row1.get('CONCEPT_NAME') or cid1)} | {str(row2.get('CONCEPT_NAME') or cid2)}",
                 "N_CONCEPTS": 2,
@@ -983,87 +1054,406 @@ def _browse_for_directory(initial_dir: Path) -> Optional[str]:
     return None
 
 
+def _exact_mapping_id(value):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (str, int, np.integer)):
+        raise ValueError("New Concept ID must be an exact integer string, without decimals or scientific notation.")
+    text = str(value).strip()
+    if not re.fullmatch(r"[+-]?[0-9]+", text):
+        raise ValueError("New Concept ID must be an exact integer string, without decimals or scientific notation.")
+    return str(int(text))
+
+
+def _mapping_family(row):
+    cid = _exact_mapping_id(normalize_concept_id(row.get("CONCEPT_ID", row.get("_concept_id"))))
+    heritage = row.get("HERITAGE")
+    if not isinstance(heritage, str) or not heritage.strip():
+        raise ValueError("Every selected concept needs its clinical domain.")
+    level = row.get("ABSTRACTION_LEVEL", -1)
+    if isinstance(level, (bool, np.bool_)):
+        raise ValueError("Every selected concept needs a whole abstraction level.")
+    try:
+        number = float(level)
+        if not np.isfinite(number) or not number.is_integer():
+            raise ValueError()
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Every selected concept needs a whole abstraction level.") from None
+    return cid, heritage.strip(), int(number)
+
+
+def _manual_mapping_rows(selected_rows, dashboard_rows, new_id, new_name, new_heritage, study):
+    if not isinstance(dashboard_rows, list) or not dashboard_rows:
+        raise ValueError("Study data are still loading; wait before applying a mapping.")
+    if any(row.get("_study_key") != study for row in dashboard_rows):
+        raise ValueError("Study data changed. Reopen Mappings after the new view has loaded.")
+    trusted = {_mapping_family(row): row for row in dashboard_rows if not _is_ordinal(row)}
+    selected = {}
+    for row in _selected_map_rows(selected_rows):
+        if row.get("_study_key") != study:
+            raise ValueError("The selected mapping rows belong to an older study view.")
+        key = _mapping_family(row)
+        if key not in trusted:
+            raise ValueError("A selected concept is no longer available. Reload the mapping candidates.")
+        selected[key] = trusted[key]
+    if len(selected) < 2:
+        raise ValueError("Select at least two distinct concepts to merge.")
+    scopes = {(key[1], key[2]) for key in selected}
+    if len(scopes) != 1:
+        raise ValueError("Select concepts from the same clinical domain and abstraction level.")
+    heritage, level = next(iter(scopes))
+    if new_heritage != heritage:
+        raise ValueError("The merged concept must keep the selected clinical domain.")
+    destination = _exact_mapping_id(new_id)
+    if not isinstance(new_name, str) or not new_name.strip():
+        raise ValueError("New Concept Name is required.")
+    return [dict(CONCEPT_ID=key[0], NEW_CONCEPT_ID=destination,
+                 NEW_CONCEPT_NAME=new_name.strip(), HERITAGE=heritage,
+                 NEW_HERITAGE=heritage, ABSTRACTION_LEVEL=level) for key in selected]
+
+
+def _suggestion_mapping_rows(suggestions, dashboard_rows, study):
+    selected = _selected_map_rows(suggestions)
+    if not selected:
+        raise ValueError("Select at least one suggestion to merge.")
+    families = {}
+    for row in dashboard_rows or []:
+        if not _is_ordinal(row):
+            families.setdefault(_mapping_family(row)[0], []).append(row)
+    batch = {}
+    for suggestion in selected:
+        if suggestion.get("_study_key") != study:
+            raise ValueError("These suggestions belong to an older study view. Update suggestions again.")
+        sources = _parse_source_concept_ids(suggestion.get("SOURCE_CONCEPT_IDS"))
+        rows = []
+        for source in sources:
+            matches = families.get(_exact_mapping_id(source), [])
+            if len(matches) != 1:
+                raise ValueError("A suggestion source is missing or ambiguous across domains or levels. Use scoped manual selection.")
+            rows.append(dict(matches[0], _map=True))
+        mapped = _manual_mapping_rows(rows, dashboard_rows, suggestion.get("NEW_CONCEPT_ID"),
+            suggestion.get("NEW_CONCEPT_NAME"), suggestion.get("HERITAGE"), study)
+        for row in mapped:
+            key = row["CONCEPT_ID"], row["HERITAGE"], row["ABSTRACTION_LEVEL"]
+            if key in batch and batch[key] != row:
+                raise ValueError("Selected suggestions overlap with different destinations. Apply them in separate steps.")
+            batch[key] = row
+    return list(batch.values())
+
+
+def _patient_mapping_capability(data_dir, study, session_id, data_mode="patient"):
+    if data_mode != "patient":
+        return dict(available=False, reason="Summary studies are read-only; patient records are required for mapping.")
+    if not study or not session_id:
+        return dict(available=False, reason="Select a patient study and wait for the session to load.")
+    try:
+        from data.study_drafts import capability_patient_study
+        return capability_patient_study(data_dir, study, session_id)
+    except Exception as exc:
+        return dict(available=False, reason=f"R mapping backend unavailable: {exc}. {_MAPPING_READ_ONLY}")
+
+
+def _mapping_result_matches(result, study, session_id):
+    if not isinstance(result, dict) or result.get("session_id") != session_id:
+        return False
+    if result.get("selected_study", result.get("source_study")) == study:
+        return True
+    alias = result.get("draft_alias")
+    return bool(alias and study and (study == alias or study.startswith(alias + "/")))
+
+
+def _mapping_action_js(action, grid_id=None, fields=()):
+    # Capture edited checkbox values when the action is clicked, before emitting
+    # its causal request. A separate mirror callback would race the action.
+    return """
+function(clicks, study, session, mode, pending, ...values) {
+    const unchanged = window.dash_clientside.no_update;
+    if (!clicks) return [unchanged, unchanged];
+    const local = window.__cohortcontrast_mapping_pending;
+    if ((pending && pending.pending && pending.session_id === session) ||
+        (local && local.pending && local.session_id === session)) return [unchanged, unchanged];
+    const request = {action: ACTION, study: study, session_id: session, mode: mode,
+        request_id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2)};
+    const state = {action: ACTION, study: study, session_id: session,
+        request_id: request.request_id, pending: ACTION !== 'open'};
+    // Claim before reading the grid, so a second click cannot enqueue more R work.
+    if (ACTION !== 'open') window.__cohortcontrast_mapping_pending = state;
+    FIELDS.forEach((name, index) => { request[name] = values[index]; });
+    try {
+        if (GRID) {
+            const api = window.dash_ag_grid.getApi(GRID);
+            if (api.stopEditing) api.stopEditing();
+            request.rows = [];
+            api.forEachNode(node => { if (node.data) request.rows.push({...node.data}); });
+        }
+    } catch (error) { request.error = 'Could not read the current mapping selection: ' + String(error); }
+    return [request, state];
+}
+""".replace("ACTION", json.dumps(action)).replace("FIELDS", json.dumps(list(fields))).replace("GRID", json.dumps(grid_id))
+
+
+def _mapping_state_js():
+    return """
+function(result, session, state) {
+    const unchanged = window.dash_clientside.no_update;
+    if (!state || !state.pending) return unchanged;
+    if (session && state.session_id !== session) {
+        const local = window.__cohortcontrast_mapping_pending;
+        if (local && local.request_id === state.request_id) window.__cohortcontrast_mapping_pending = null;
+        return unchanged;
+    }
+    if (!result || result.action === 'open' || result.session_id !== session ||
+        result.request_id !== state.request_id) return unchanged;
+    const local = window.__cohortcontrast_mapping_pending;
+    if (local && local.request_id === state.request_id) window.__cohortcontrast_mapping_pending = null;
+    return {...state, pending: false, status: result.status};
+}
+"""
+
+
+def _mapping_progress_text_js():
+    return """function(p) {
+ const labels={bootstrap:'Starting R',load_study:'Loading complete study',select_view:'Selecting view',
+ validate_mapping:'Validating mapping',apply_mapping:'Applying mapping',validate_membership:'Checking membership',
+ save_study:'Saving complete study',reload_study:'Reloading saved study',validate_roundtrip:'Checking saved study',
+ publish_study:'Publishing study',complete:'Finishing'};
+ const seconds=n=>Math.max(0,Math.floor(Number(n)||0));
+ let text=(p.status==='cancelling'?'Cancelling operation':labels[p.stage]||'Preparing operation')+
+ ' · '+seconds(p.elapsed_seconds)+' s elapsed · stage '+seconds(p.stage_elapsed_seconds)+' s';
+ if(p.deadline_seconds===null)text+=' · No deadline';
+ else if(Number.isFinite(p.deadline_seconds))text+=' · Limit '+seconds(p.deadline_seconds)+' s';
+ if(['comparisons','occurrence_views'].includes(p.unit)&&Number.isInteger(p.completed)&&Number.isInteger(p.total)&&
+ p.completed>=0&&p.completed<=p.total&&p.total<=10000)text+=' · '+(p.unit==='comparisons'?'Comparisons':'Occurrence views')+' '+p.completed+'/'+p.total;
+ if(p.heartbeat_age_seconds>10)text+=' · Waiting for next update';
+ if(typeof p.diagnostic_id==='string'&&/^[0-9a-f]{32}$/.test(p.diagnostic_id))text+=' · Diagnostic '+p.diagnostic_id;
+ return text;
+}"""
+
+
+def _mapping_progress_ui_js():
+    return """function(progress,state,session) {
+ const pending=state&&state.pending&&state.session_id===session;
+ const matches=progress&&progress.session_id===session&&(!pending||progress.request_id===state.request_id);
+ const active=matches&&['running','cancelling'].includes(progress.status);
+ if(!active&&!pending)return ['',{display:'none'},true];
+ let text=active?(__TEXT__)(progress):'Preparing operation…';
+ const selected=progress&&progress.selected_job;
+ if(active&&selected&&selected.session_id===session&&selected.request_id!==progress.request_id){
+  text+=' · Current study: '+(selected.status==='complete'?
+   (selected.result?.status==='success'?'complete':'stopped'):(__TEXT__)(selected));
+ }
+ return [text,{display:'block',padding:'10px 20px',backgroundColor:'#edf4fa',color:'#35506b'},
+ !active||progress.status==='cancelling'];
+}""".replace("__TEXT__", _mapping_progress_text_js())
+
+
+def _mapping_progress_result_js():
+    return """function(progress,state,result,session) {
+ const nu=window.dash_clientside.no_update;
+ if(!progress||progress.session_id!==session)return [nu,nu];
+ const own=state&&state.session_id===session;
+ if(own&&state.request_id&&state.request_id!==progress.request_id)return [nu,nu];
+ if(['running','cancelling'].includes(progress.status)){
+  if(own&&state.pending)return [nu,nu];
+  const restored={pending:true,request_id:progress.request_id,session_id:session,
+   study:progress.selected_study,action:progress.kind};
+  window.__cohortcontrast_mapping_pending=restored;
+  return [nu,restored];
+ }
+ if(progress.status==='complete'&&progress.result&&(!result||result.request_id!==progress.request_id))return [progress.result,nu];
+ return [nu,nu];
+}"""
+
+
+def _mapping_feedback_js():
+    return """
+function(state, capability, result, study, session, mode, tab, progress) {
+    const root = value => typeof value === 'string' ? value.split('/')[0] : '';
+    const progressRoots = progress ? [progress.source_study, progress.view_root, progress.selected_study,
+        progress.result?.draft_alias].map(root).filter(Boolean) : [];
+    const contextual = Boolean(progress&&progress.status==='complete'&&progress.session_id===session&&
+        progress.result&&state&&state.session_id===session&&!state.pending&&
+        !progressRoots.includes(root(state.study))&&progressRoots.includes(root(study)));
+    if(contextual)result=progress.result;
+    const busy = Boolean(state && state.pending && state.session_id === session);
+    const current = Boolean(capability && capability.study === study &&
+        capability.session_id === session && capability.mode === mode);
+    const enabled = current && capability.available && mode === 'patient';
+    const canSave = enabled && capability.can_save !== false;
+    const preview = Boolean(study && session && mode === 'patient');
+    const disabled = busy ? Array(11).fill(true) : [!enabled, !enabled, !enabled,
+        !enabled, !canSave, true, !preview, !preview, !enabled, !enabled, !canSave];
+    let style = {fontSize:'13px', marginBottom:'10px', color:'#4a4a4a'};
+    let actionMessage = '', saveMessage = '', hierarchyMessage = '', correlationMessage = '';
+    if (busy) {
+        let message = state.action === 'save' ? 'Saving study copy… Please wait.' : 'Merging concepts… Please wait.';
+        if(progress&&progress.session_id===session&&progress.request_id===state.request_id&&
+           ['running','cancelling'].includes(progress.status))message+=' '+(__TEXT__)(progress);
+        style = {...style, color:'#35506b'};
+        actionMessage = saveMessage = hierarchyMessage = correlationMessage = message;
+    } else {
+        const alias = result && result.draft_alias;
+        const errorRoots = result && result.status === 'error' ?
+            [result.view_root, result.selected_study, result.source_study, alias].map(root).filter(Boolean) : [];
+        const sameErrorStudy = Boolean(study && errorRoots.includes(root(study)));
+        const latest = contextual || !state || state.session_id !== session || !state.request_id ||
+            (result && result.request_id === state.request_id);
+        const matches = latest && result && result.session_id === session &&
+            ((result.selected_study || result.source_study) === study ||
+             (alias && study && (study === alias || study.startsWith(alias + '/'))) || sameErrorStudy);
+        if (matches) {
+            const success = ['success','complete','saved'].includes(result.status);
+            style = {...style, color:result.status === 'info' ? '#35506b' : success ? '#24713b' : '#a52828'};
+            const message = result.message || (result.kind === 'save' ? 'Study copy saved.' : 'Private draft updated.');
+            if (result.kind === 'save') saveMessage = message;
+            else {
+                actionMessage = message;
+                if (result.action === 'hierarchy') hierarchyMessage = message;
+                if (result.action === 'correlation') correlationMessage = message;
+            }
+        }
+    }
+    return [...disabled, actionMessage, style, saveMessage, {...style, marginBottom:'8px'},
+        hierarchyMessage, correlationMessage];
+}
+""".replace("__TEXT__", _mapping_progress_text_js())
+
+
+def _mapping_form_js():
+    return """
+function(result, study, session, state) {
+    const unchanged = Array(4).fill(window.dash_clientside.no_update);
+    if (!result || result.action !== 'open' || result.selected_study !== study ||
+        result.session_id !== session || !Array.isArray(result.form) || result.form.length !== 4)
+        return unchanged;
+    if (state && state.session_id === session && state.request_id !== result.request_id) return unchanged;
+    return result.form;
+}
+"""
+
+
 def register_mappings_callbacks(
-    app,
-    *,
-    logger_obj,
-    data_dir: Path,
-    cache_store,
+    app, *, logger_obj, data_dir: Path, cache_store,
     loaded_parquet_data_store: Dict[str, Dict[str, pd.DataFrame]],
 ) -> None:
-    """Register mappings tab callbacks."""
+    """Edit canonical patient studies through the private, session-owned R registry."""
     logger = logger_obj
     DATA_DIR = data_dir
     cache = cache_store
     loaded_parquet_data = loaded_parquet_data_store
 
-    @app.callback(
-        Output("save-study-path-input", "value"),
-        Input("browse-save-study-path-btn", "n_clicks"),
-        [State("selected-study-store", "data"),
-         State("save-study-path-input", "value")],
-        prevent_initial_call=True,
-    )
-    def browse_save_study_path(
-        n_clicks: Optional[int],
-        selected_study: Optional[str],
-        current_value: Optional[str],
-    ):
-        if not n_clicks:
-            return no_update
-
-        current_path = str(current_value or "").strip()
-        initial_dir = None
-        if current_path:
-            try:
-                path_obj = Path(current_path).expanduser()
-                if path_obj.exists():
-                    initial_dir = path_obj if path_obj.is_dir() else path_obj.parent
-            except Exception:
-                initial_dir = None
-
-        if initial_dir is None and selected_study:
-            study_dir = (DATA_DIR / selected_study).expanduser()
-            if study_dir.exists():
-                initial_dir = study_dir
-
-        if initial_dir is None:
-            initial_dir = DATA_DIR.expanduser() if DATA_DIR.exists() else Path.cwd()
-
+    @app.callback(Output("mapping-progress-store", "data"),
+        Input("mapping-progress-interval", "n_intervals"),
+        [State("mapping-operation-state-store", "data"), State("selected-study-store", "data"), State("session-id-store", "data")])
+    def poll_mapping_progress(tick, state, selected_study, session_id):
+        if not session_id or not selected_study:
+            return None
+        pending = isinstance(state, dict) and state.get("pending") and state.get("session_id") == session_id
+        scope = state.get("study") if pending else selected_study
+        request = state.get("request_id") if pending else None
         try:
-            selected_path = _browse_for_directory(initial_dir)
-        except Exception:
-            selected_path = None
+            from data.study_drafts import patient_study_progress
+            value = patient_study_progress(DATA_DIR, scope, session_id, request)
+            if pending and value:
+                selected = patient_study_progress(DATA_DIR, selected_study, session_id)
+                if selected and selected["request_id"] != value["request_id"]:
+                    value["selected_job"] = selected
+            return value
+        except ValueError:
+            return None
 
-        if not selected_path:
+    @app.callback(Output("mapping-progress-store", "data", allow_duplicate=True),
+        Input("mapping-cancel-job-btn", "n_clicks"),
+        [State("mapping-progress-store", "data"), State("session-id-store", "data")], prevent_initial_call=True)
+    def cancel_mapping_job(clicks, progress, session_id):
+        if not clicks or not isinstance(progress, dict) or progress.get("session_id") != session_id:
             return no_update
-        return selected_path
+        from data.study_drafts import cancel_patient_study, patient_study_progress
+        if cancel_patient_study(DATA_DIR, progress.get("selected_study"), session_id, progress.get("request_id")):
+            return patient_study_progress(DATA_DIR, progress.get("selected_study"), session_id, progress.get("request_id"))
+        return no_update
+
+    app.clientside_callback(_mapping_progress_ui_js(),
+        [Output("mapping-progress-text", "children"), Output("mapping-progress-panel", "style"),
+         Output("mapping-cancel-job-btn", "disabled")],
+        [Input("mapping-progress-store", "data"), Input("mapping-operation-state-store", "data"), Input("session-id-store", "data")])
+    app.clientside_callback(_mapping_progress_result_js(),
+        [Output("mapping-operation-result-store", "data", allow_duplicate=True),
+         Output("mapping-operation-state-store", "data", allow_duplicate=True)],
+        [Input("mapping-progress-store", "data")],
+        [State("mapping-operation-state-store", "data"), State("mapping-operation-result-store", "data"),
+         State("session-id-store", "data")], prevent_initial_call=True)
+
+    app.clientside_callback(_mapping_state_js(),
+        Output("mapping-operation-state-store", "data", allow_duplicate=True),
+        [Input("mapping-operation-result-store", "data"), Input("session-id-store", "data")],
+        State("mapping-operation-state-store", "data"), prevent_initial_call=True)
+    app.clientside_callback(_mapping_feedback_js(),
+        [Output(component, "disabled") for component in (
+            "open-merge-mapping-btn", "execute-merge-mapping-btn", "execute-hierarchy-suggestions-btn",
+            "execute-correlation-suggestions-btn", "save-study-state-btn", "browse-save-study-path-btn",
+            "refresh-hierarchy-suggestions-btn", "refresh-correlation-suggestions-btn",
+            "merge-new-concept-id", "merge-new-concept-name", "save-study-path-input")]
+        + [Output("mappings-action-status", "children"), Output("mappings-action-status", "style"),
+           Output("mappings-save-state-status", "children"), Output("mappings-save-state-status", "style"),
+           Output("hierarchy-suggestion-status", "children"), Output("correlation-suggestion-status", "children")],
+        [Input("mapping-operation-state-store", "data"), Input("mapping-capability-store", "data"),
+         Input("mapping-operation-result-store", "data"), Input("selected-study-store", "data"),
+         Input("session-id-store", "data"), Input("data-mode-store", "data"), Input("main-tabs", "value"),
+         Input("mapping-progress-store", "data")],
+        prevent_initial_call=False)
+    app.clientside_callback(_mapping_form_js(),
+        [Output("mappings-merge-form", "style"), Output("merge-new-concept-id", "value"),
+         Output("merge-new-concept-name", "value"), Output("merge-new-heritage", "value")],
+        [Input("mapping-operation-result-store", "data"), Input("selected-study-store", "data"),
+         Input("session-id-store", "data"), Input("mapping-operation-state-store", "data")],
+        prevent_initial_call=False)
+
+    action_specs = [
+        ("open", "open-merge-mapping-btn", "mappings-candidate-table", ()),
+        ("merge", "execute-merge-mapping-btn", "mappings-candidate-table",
+            (("new_id", "merge-new-concept-id"), ("new_name", "merge-new-concept-name"), ("heritage", "merge-new-heritage"))),
+        ("hierarchy", "execute-hierarchy-suggestions-btn", "hierarchy-suggestion-table", ()),
+        ("correlation", "execute-correlation-suggestions-btn", "correlation-suggestion-table", ()),
+        ("save", "save-study-state-btn", None, (("output_path", "save-study-path-input"),)),
+    ]
+    for action, button, grid, fields in action_specs:
+        app.clientside_callback(_mapping_action_js(action, grid, [name for name, _ in fields]),
+            [Output("mapping-action-request-store", "data", allow_duplicate=True),
+             Output("mapping-operation-state-store", "data", allow_duplicate=True)],
+            Input(button, "n_clicks"),
+            [State("selected-study-store", "data"), State("session-id-store", "data"),
+             State("data-mode-store", "data"), State("mapping-operation-state-store", "data")]
+             + [State(component, "value") for _, component in fields],
+            prevent_initial_call=True)
+
+    @app.callback(Output("save-study-path-input", "value"), Input("browse-save-study-path-btn", "n_clicks"),
+        [State("selected-study-store", "data"), State("save-study-path-input", "value")], prevent_initial_call=True)
+    def browse_save_study_path(n_clicks, selected_study, current_value):
+        # Text paths keep server/headless operation free of native dialogs.
+        return no_update
+
+    @app.callback(Output("mapping-capability-store", "data"),
+        [Input("selected-study-store", "data"), Input("data-mode-store", "data"),
+         Input("session-id-store", "data"), Input("mapping-operation-result-store", "data")],
+        prevent_initial_call=False)
+    def refresh_mapping_capability(selected_study, data_mode, session_id=None, operation=None):
+        capability = _patient_mapping_capability(DATA_DIR, selected_study, session_id, data_mode)
+        return dict(study=selected_study, session_id=session_id, mode=data_mode,
+            available=bool(capability.get("available")), can_save=bool(capability.get("can_save", True)))
 
     @app.callback(
-        [Output("mappings-candidate-table", "rowData"),
-         Output("merge-new-heritage", "options"),
-         Output("mappings-history-table", "rowData"),
-         Output("mappings-history-count", "children"),
-         Output("mappings-candidate-section", "style"),
-         Output("mappings-summary-note", "style")],
-        [Input("selected-study-store", "data"),
-         Input("dashboard-data-store", "data"),
-         Input("data-mode-store", "data")],
-        prevent_initial_call=False,
-    )
-    def refresh_mappings_tab(
-        selected_study: Optional[str],
-        dashboard_data: Optional[List[Dict]],
-        data_mode: Optional[str],
-    ):
-        is_patient_mode = (data_mode == "patient")
-        candidate_style = {"display": "block" if is_patient_mode else "none"}
-        summary_note_style = {"display": "none" if is_patient_mode else "block"}
-
-        candidate_rows = _build_candidate_rows(dashboard_data if is_patient_mode else [])
-        heritage_options = _build_heritage_options(dashboard_data if is_patient_mode else [])
-
-        history_rows: List[Dict] = []
+        [Output("mappings-candidate-table", "rowData"), Output("merge-new-heritage", "options"),
+         Output("mappings-history-table", "rowData"), Output("mappings-history-count", "children"),
+         Output("mappings-candidate-section", "style"), Output("mappings-summary-note", "style"),
+         Output("mappings-summary-note", "children")],
+        [Input("selected-study-store", "data"), Input("dashboard-data-store", "data"),
+         Input("data-mode-store", "data"), Input("session-id-store", "data"),
+         Input("mapping-operation-result-store", "data")], prevent_initial_call=False)
+    def refresh_mappings_tab(selected_study, dashboard_data, data_mode, session_id=None, operation=None):
+        patient = data_mode == "patient"
+        capability = _patient_mapping_capability(DATA_DIR, selected_study, session_id, data_mode)
+        enabled = bool(capability.get("available"))
+        candidates = _build_candidate_rows(dashboard_data if patient else [])
+        history_rows = []
         if selected_study:
             parquet_data = loaded_parquet_data.get(selected_study)
             if parquet_data is None:
@@ -1071,12 +1461,21 @@ def register_mappings_callbacks(
                 if parquet_data is not None:
                     loaded_parquet_data[selected_study] = parquet_data
             if parquet_data is not None:
-                history_df = parquet_data.get("complementaryMappingTable", pd.DataFrame())
-                if isinstance(history_df, pd.DataFrame) and not history_df.empty:
-                    history_rows = convert_list_columns_to_strings(history_df.copy()).to_dict("records")
+                history = parquet_data.get("complementaryMappingTable", pd.DataFrame())
+                if isinstance(history, pd.DataFrame) and not history.empty:
+                    history_rows = convert_list_columns_to_strings(history.copy()).to_dict("records")
+        note = _MAPPING_EDITABLE if enabled else str(capability.get("reason") or _MAPPING_READ_ONLY)
+        if enabled and (capability.get("is_draft") or capability.get("draft_alias")):
+            note = ("Private draft saved as a new study copy. " if capability.get("saved") else "Unsaved private draft. ") + note
+        try:
+            if callback_context.triggered_id == "mapping-operation-result-store":
+                candidates = no_update  # A failed operation must not clear checkbox edits.
+        except Exception:
+            pass
+        return (candidates, _build_heritage_options(dashboard_data if patient else []), history_rows,
+            f"Showing {len(history_rows)} mapping entries", {"display": "block" if patient else "none"},
+            {"display": "block"}, note)
 
-        history_count = f"Showing {len(history_rows)} mapping entries"
-        return candidate_rows, heritage_options, history_rows, history_count, candidate_style, summary_note_style
 
     @app.callback(
         [Output("hierarchy-suggestion-table", "rowData"),
@@ -1119,6 +1518,10 @@ def register_mappings_callbacks(
         if parquet_data is None:
             return [], "Unable to load study data."
 
+        scope_message = _preview_scope_message(dashboard_data, parquet_data)
+        if scope_message:
+            return [], scope_message
+
         concept_ancestor_df = _load_concept_ancestor_table(parquet_data, selected_study, DATA_DIR)
         if concept_ancestor_df.empty:
             return [], "No hierarchy source file found (concepts_concept_ancestor.parquet)."
@@ -1133,7 +1536,7 @@ def register_mappings_callbacks(
             allow_only_minors=allow_only_minors,
         )
         note = f"Showing {len(suggestions)} hierarchy suggestion(s) (min depth: {min_depth}, only minors: {allow_only_minors})."
-        return suggestions, note
+        return [dict(row, _study_key=selected_study) for row in suggestions], note
 
     @app.callback(
         [Output("correlation-suggestion-table", "rowData"),
@@ -1178,6 +1581,10 @@ def register_mappings_callbacks(
         if parquet_data is None:
             return [], "Unable to load study data."
 
+        scope_message = _preview_scope_message(dashboard_data, parquet_data)
+        if scope_message:
+            return [], scope_message
+
         min_corr = max(0.0, min(1.0, _to_float(min_corr_value, default=0.7)))
         max_days = max(0.0, _to_float(max_days_value, default=1.0))
         allow_drift = isinstance(correlation_flags, list) and ("allow_drift" in correlation_flags)
@@ -1190,616 +1597,95 @@ def register_mappings_callbacks(
             heritage_drift_allowed=allow_drift,
         )
         note = f"Showing {len(suggestions)} correlation suggestion(s) (min corr: {min_corr:.2f}, max days: {max_days:.2f}, heritage drift: {allow_drift})."
-        return suggestions, note
+        return [dict(row, _study_key=selected_study) for row in suggestions], note
 
-    @app.callback(
-        [Output("mappings-merge-form", "style"),
-         Output("merge-new-concept-id", "value"),
-         Output("merge-new-concept-name", "value"),
-         Output("merge-new-heritage", "value"),
-         Output("mappings-action-status", "children"),
-         Output("mappings-action-status", "style")],
-        Input("open-merge-mapping-btn", "n_clicks"),
-        [State("mappings-candidate-table", "rowData"),
-         State("data-mode-store", "data")],
-        prevent_initial_call=True,
-    )
-    def open_merge_form(
-        n_clicks: Optional[int],
-        candidate_rows: Optional[List[Dict]],
-        data_mode: Optional[str],
-    ):
-        default_style = {"fontSize": "13px", "marginBottom": "10px", "color": "#4a4a4a"}
-        if not n_clicks:
-            return no_update, no_update, no_update, no_update, no_update, no_update
 
-        if data_mode != "patient":
-            return (
-                {"display": "none"},
-                "",
-                "",
-                None,
-                "Concept merge is available only in patient-level mode.",
-                {**default_style, "color": "#a94442"},
-            )
-
-        selected_rows = _selected_map_rows(candidate_rows)
-        selected_main_rows = [row for row in selected_rows if not _is_ordinal(row)]
-
-        if len(selected_main_rows) < 2:
-            return (
-                {"display": "none"},
-                "",
-                "",
-                None,
-                "Select at least two non-ordinal concepts in the Map column.",
-                {**default_style, "color": "#a94442"},
-            )
-
-        def _score(row: Dict) -> float:
-            pct = row.get("TARGET_SUBJECT_PREVALENCE_PCT")
-            if pct is not None:
-                return _safe_float(pct, default=0.0)
-            return _safe_float(row.get("TARGET_SUBJECT_PREVALENCE"), default=0.0) * 100.0
-
-        primary = max(selected_main_rows, key=_score)
-        prefill_id_int = _base_concept_id_int(primary.get("CONCEPT_ID") or primary.get("_concept_id"))
-        prefill_id = str(prefill_id_int) if prefill_id_int is not None else str(primary.get("CONCEPT_ID") or primary.get("_concept_id") or "")
-        prefill_name = str(primary.get("CONCEPT_NAME") or "")
-        prefill_heritage = primary.get("HERITAGE")
-
-        return (
-            {
-                "display": "block",
-                "border": "1px solid #d9e2ec",
-                "borderRadius": "8px",
-                "padding": "12px",
-                "backgroundColor": "#f8fbff",
-                "marginBottom": "12px",
-            },
-            prefill_id,
-            prefill_name,
-            prefill_heritage,
-            f"Prepared merge for {len(selected_main_rows)} concepts. Review and apply.",
-            {**default_style, "color": "#3c763d"},
-        )
-
-    @app.callback(
-        [Output("mappings-action-status", "children", allow_duplicate=True),
-         Output("mappings-action-status", "style", allow_duplicate=True),
-         Output("mappings-merge-form", "style", allow_duplicate=True),
-         Output("mappings-candidate-table", "rowData", allow_duplicate=True),
-         Output("mappings-history-table", "rowData", allow_duplicate=True),
-         Output("mappings-history-count", "children", allow_duplicate=True),
-         Output("dashboard-data-store", "data", allow_duplicate=True),
-         Output("dashboard-table", "rowData", allow_duplicate=True),
-         Output("plots-update-trigger-store", "data", allow_duplicate=True),
-         Output("clustering-results-store", "data", allow_duplicate=True),
-         Output("clustering-concepts-store", "data", allow_duplicate=True),
-         Output("cluster-view-store", "data", allow_duplicate=True)],
-        Input("execute-merge-mapping-btn", "n_clicks"),
-        [State("selected-study-store", "data"),
-         State("data-mode-store", "data"),
-         State("mappings-candidate-table", "rowData"),
-         State("dashboard-data-store", "data"),
-         State("merge-new-concept-id", "value"),
-         State("merge-new-concept-name", "value"),
-         State("merge-new-heritage", "value")],
-        prevent_initial_call='initial_duplicate',
-    )
-    def execute_merge_mapping(
-        n_clicks: Optional[int],
-        selected_study: Optional[str],
-        data_mode: Optional[str],
-        candidate_rows: Optional[List[Dict]],
-        dashboard_data: Optional[List[Dict]],
-        new_concept_id: Optional[str],
-        new_concept_name: Optional[str],
-        new_heritage: Optional[str],
-    ):
-        default_style = {"fontSize": "13px", "marginBottom": "10px", "color": "#4a4a4a"}
-        if not n_clicks:
-            return (no_update,) * 12
-
-        if data_mode != "patient":
-            return (
-                "Concept merge is available only in patient-level mode.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        if not selected_study:
-            return (
-                "No study selected.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        selected_rows = [row for row in _selected_map_rows(candidate_rows) if not _is_ordinal(row)]
-        if len(selected_rows) < 2:
-            return (
-                "Select at least two non-ordinal concepts before applying merge.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        new_concept_id_str = str(new_concept_id).strip() if new_concept_id is not None else ""
-        new_concept_name_str = str(new_concept_name).strip() if new_concept_name is not None else ""
-        new_heritage_str = str(new_heritage).strip() if new_heritage is not None else ""
-
-        if not new_concept_id_str or not new_concept_name_str or not new_heritage_str:
-            return (
-                "New concept ID, name, and heritage are required.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        new_concept_id_int = _base_concept_id_int(new_concept_id_str)
-        if new_concept_id_int is None:
-            return (
-                "New concept ID must be an integer-like concept ID.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-        new_concept_id_str = str(new_concept_id_int)
-
-        invalid_sources = []
-        for row in selected_rows:
-            source_id_raw = row.get("ORIGINAL_CONCEPT_ID") or row.get("CONCEPT_ID") or row.get("_concept_id")
-            if _base_concept_id_int(source_id_raw) is None:
-                invalid_sources.append(str(row.get("CONCEPT_NAME") or source_id_raw))
-        if invalid_sources:
-            return (
-                f"Selected concepts contain non-integer IDs: {', '.join(invalid_sources[:3])}",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        selected_ids_norm = {
-            normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
-            for row in selected_rows
-        }
-        existing_rows = dashboard_data if isinstance(dashboard_data, list) else []
-        existing_non_selected = {
-            normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
-            for row in existing_rows
-            if normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id")) not in selected_ids_norm
-        }
-        if normalize_concept_id(new_concept_id_str) in existing_non_selected:
-            return (
-                f"Concept ID {new_concept_id_str} already exists. Choose a different ID.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        parquet_data = loaded_parquet_data.get(selected_study)
-        if parquet_data is None:
-            parquet_data = get_or_load_parquet_data(selected_study, DATA_DIR, cache)
-            if parquet_data is not None:
-                loaded_parquet_data[selected_study] = parquet_data
-        if parquet_data is None:
-            return (
-                "Unable to load study data for merge.",
-                {**default_style, "color": "#a94442"},
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        metrics = _compute_concept_metrics(parquet_data, new_concept_id_str, new_heritage_str)
-        _apply_merge_to_patient_tables(
-            parquet_data,
-            selected_rows,
-            new_concept_id_str,
-            new_concept_name_str,
-            new_heritage_str,
-            metrics,
-        )
-        metrics = _compute_concept_metrics(parquet_data, new_concept_id_str, new_heritage_str)
-        _sync_data_features_metrics(parquet_data, new_concept_id_str, new_heritage_str, metrics)
-
-        updated_dashboard = _build_updated_dashboard_rows(
-            existing_rows,
-            selected_rows,
-            new_concept_id_str,
-            new_concept_name_str,
-            new_heritage_str,
-            metrics,
-        )
-
-        history_df = _append_mapping_history(parquet_data, selected_rows, new_concept_id_str, new_concept_name_str)
-        history_rows = convert_list_columns_to_strings(history_df.copy()).to_dict("records") if not history_df.empty else []
-
-        loaded_parquet_data[selected_study] = parquet_data
-
-        candidate_rows_updated = _build_candidate_rows(updated_dashboard)
-        history_count_text = f"Showing {len(history_rows)} mapping entries"
-        trigger = time.time()
-
-        logger.info(
-            "Applied manual merge in patient mode for study %s: %s -> %s",
-            selected_study,
-            ", ".join(sorted(selected_ids_norm)),
-            new_concept_id_str,
-        )
-
-        return (
-            f"Merged {len(selected_rows)} concepts into '{new_concept_name_str}' ({new_concept_id_str}) in heritage '{new_heritage_str}'. Clustering was reset.",
-            {**default_style, "color": "#3c763d"},
-            {"display": "none"},
-            candidate_rows_updated,
-            history_rows,
-            history_count_text,
-            updated_dashboard,
-            updated_dashboard,
-            trigger,
-            None,
-            None,
-            "all",
-        )
-
-    @app.callback(
-        [Output("mappings-action-status", "children", allow_duplicate=True),
-         Output("mappings-action-status", "style", allow_duplicate=True),
-         Output("hierarchy-suggestion-status", "children"),
-         Output("correlation-suggestion-status", "children"),
-         Output("mappings-candidate-table", "rowData", allow_duplicate=True),
-         Output("mappings-history-table", "rowData", allow_duplicate=True),
-         Output("mappings-history-count", "children", allow_duplicate=True),
-         Output("dashboard-data-store", "data", allow_duplicate=True),
-         Output("dashboard-table", "rowData", allow_duplicate=True),
-         Output("plots-update-trigger-store", "data", allow_duplicate=True),
-         Output("clustering-results-store", "data", allow_duplicate=True),
-         Output("clustering-concepts-store", "data", allow_duplicate=True),
-         Output("cluster-view-store", "data", allow_duplicate=True)],
-        [Input("execute-hierarchy-suggestions-btn", "n_clicks"),
-         Input("execute-correlation-suggestions-btn", "n_clicks")],
-        [State("selected-study-store", "data"),
-         State("data-mode-store", "data"),
-         State("dashboard-data-store", "data"),
-         State("hierarchy-suggestion-table", "rowData"),
-         State("correlation-suggestion-table", "rowData")],
-        prevent_initial_call="initial_duplicate",
-    )
-    def execute_suggestion_merges(
-        hierarchy_clicks: Optional[int],
-        correlation_clicks: Optional[int],
-        selected_study: Optional[str],
-        data_mode: Optional[str],
-        dashboard_data: Optional[List[Dict]],
-        hierarchy_rows: Optional[List[Dict]],
-        correlation_rows: Optional[List[Dict]],
-    ):
-        default_style = {"fontSize": "13px", "marginBottom": "10px", "color": "#4a4a4a"}
-        ctx = callback_context
-        trigger = getattr(ctx, "triggered_id", None)
-        if trigger is None and ctx.triggered:
-            trigger = str(ctx.triggered[0].get("prop_id", "")).split(".")[0]
-
-        if trigger not in {"execute-hierarchy-suggestions-btn", "execute-correlation-suggestions-btn"}:
-            return (no_update,) * 13
-
-        is_hierarchy = trigger == "execute-hierarchy-suggestions-btn"
-        suggestion_rows = hierarchy_rows if is_hierarchy else correlation_rows
-        suggestion_type = "hierarchy" if is_hierarchy else "correlation"
-
-        if (is_hierarchy and not hierarchy_clicks) or ((not is_hierarchy) and not correlation_clicks):
-            return (no_update,) * 13
-
-        if data_mode != "patient":
-            tab_msg = "Suggestion merges are available only in patient-level mode."
-            return (
-                tab_msg,
-                {**default_style, "color": "#a94442"},
-                tab_msg if is_hierarchy else no_update,
-                tab_msg if not is_hierarchy else no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        if not selected_study:
-            tab_msg = "No study selected."
-            return (
-                tab_msg,
-                {**default_style, "color": "#a94442"},
-                tab_msg if is_hierarchy else no_update,
-                tab_msg if not is_hierarchy else no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        selected_suggestions = [
-            row for row in (suggestion_rows or [])
-            if bool(row.get("_map", False))
-        ]
-        if not selected_suggestions:
-            tab_msg = f"Select at least one {suggestion_type} suggestion in the Map column."
-            return (
-                tab_msg,
-                {**default_style, "color": "#a94442"},
-                tab_msg if is_hierarchy else no_update,
-                tab_msg if not is_hierarchy else no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        parquet_data = loaded_parquet_data.get(selected_study)
-        if parquet_data is None:
-            parquet_data = get_or_load_parquet_data(selected_study, DATA_DIR, cache)
-            if parquet_data is not None:
-                loaded_parquet_data[selected_study] = parquet_data
-        if parquet_data is None:
-            tab_msg = "Unable to load study data for suggestion merges."
-            return (
-                tab_msg,
-                {**default_style, "color": "#a94442"},
-                tab_msg if is_hierarchy else no_update,
-                tab_msg if not is_hierarchy else no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        updated_dashboard = list(dashboard_data or [])
-        applied_count = 0
-        skipped_count = 0
-        for suggestion in selected_suggestions:
-            source_ids = _parse_source_concept_ids(suggestion.get("SOURCE_CONCEPT_IDS"))
-            selected_rows = _resolve_suggestion_source_rows(updated_dashboard, source_ids)
-            if len(selected_rows) < 2:
-                skipped_count += 1
-                continue
-
-            default_name, default_heritage = _derive_primary_merge_defaults(selected_rows)
-            new_concept_id_raw = suggestion.get("NEW_CONCEPT_ID")
-            new_concept_name = str(suggestion.get("NEW_CONCEPT_NAME") or default_name).strip()
-            new_heritage = str(suggestion.get("HERITAGE") or default_heritage).strip()
-            new_concept_id_int = _base_concept_id_int(new_concept_id_raw)
-            if new_concept_id_int is None or not new_concept_name or not new_heritage:
-                skipped_count += 1
-                continue
-            new_concept_id_str = str(new_concept_id_int)
-
-            selected_ids_norm = {
-                normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
-                for row in selected_rows
-            }
-            existing_non_selected = {
-                normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id"))
-                for row in updated_dashboard
-                if normalize_concept_id(row.get("CONCEPT_ID") or row.get("_concept_id")) not in selected_ids_norm
-            }
-            if normalize_concept_id(new_concept_id_str) in existing_non_selected:
-                skipped_count += 1
-                continue
-
-            updated_dashboard = _execute_single_merge(
-                parquet_data,
-                updated_dashboard,
-                selected_rows,
-                new_concept_id_str,
-                new_concept_name,
-                new_heritage,
-            )
-            applied_count += 1
-
-        if applied_count == 0:
-            tab_msg = f"No {suggestion_type} suggestions were applied (all selected suggestions were invalid or unavailable)."
-            return (
-                tab_msg,
-                {**default_style, "color": "#a94442"},
-                tab_msg if is_hierarchy else no_update,
-                tab_msg if not is_hierarchy else no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-                no_update,
-            )
-
-        history_df = parquet_data.get("complementaryMappingTable", pd.DataFrame())
-        history_rows = convert_list_columns_to_strings(history_df.copy()).to_dict("records") if isinstance(history_df, pd.DataFrame) and not history_df.empty else []
-        loaded_parquet_data[selected_study] = parquet_data
-
-        candidate_rows_updated = _build_candidate_rows(updated_dashboard)
-        history_count_text = f"Showing {len(history_rows)} mapping entries"
-        now_trigger = time.time()
-        base_msg = (
-            f"Applied {applied_count} {suggestion_type} suggestion merge(s)"
-            + (f"; skipped {skipped_count}." if skipped_count > 0 else ".")
-            + " Clustering was reset."
-        )
-
-        logger.info(
-            "Applied %d %s suggestion merge(s) for study %s (skipped=%d)",
-            applied_count,
-            suggestion_type,
-            selected_study,
-            skipped_count,
-        )
-
-        return (
-            base_msg,
-            {**default_style, "color": "#3c763d"},
-            base_msg if is_hierarchy else no_update,
-            base_msg if not is_hierarchy else no_update,
-            candidate_rows_updated,
-            history_rows,
-            history_count_text,
-            updated_dashboard,
-            updated_dashboard,
-            now_trigger,
-            None,
-            None,
-            "all",
-        )
-
-    @app.callback(
-        [Output("mappings-save-state-status", "children"),
-         Output("mappings-save-state-status", "style")],
-        Input("save-study-state-btn", "n_clicks"),
-        [State("selected-study-store", "data"),
-         State("data-mode-store", "data"),
-         State("save-study-path-input", "value")],
-        prevent_initial_call=True,
-    )
-    def save_study_state_copy(
-        n_clicks: Optional[int],
-        selected_study: Optional[str],
-        data_mode: Optional[str],
-        output_path: Optional[str],
-    ):
-        default_style = {"fontSize": "13px", "marginBottom": "8px", "color": "#4a4a4a"}
-        if not n_clicks:
-            return no_update, no_update
-
-        if data_mode != "patient":
-            return (
-                "Save Study State is available only in patient-level mode.",
-                {**default_style, "color": "#a94442"},
-            )
-        if not selected_study:
-            return ("No study selected.", {**default_style, "color": "#a94442"})
-
-        output_path_str = str(output_path or "").strip()
-        if not output_path_str:
-            return (
-                "Provide an output folder path before saving.",
-                {**default_style, "color": "#a94442"},
-            )
-
-        parquet_data = loaded_parquet_data.get(selected_study)
-        if parquet_data is None:
-            parquet_data = get_or_load_parquet_data(selected_study, DATA_DIR, cache)
-            if parquet_data is not None:
-                loaded_parquet_data[selected_study] = parquet_data
-        if parquet_data is None:
-            return (
-                "Unable to load study data.",
-                {**default_style, "color": "#a94442"},
-            )
-
-        source_study_dir = DATA_DIR / selected_study
+    def open_merge_form(request, selected_study, data_mode, session_id, dashboard_data):
+        if not isinstance(request, dict) or request.get("action") != "open":
+            return no_update
+        def form_result(status, message):
+            return dict(status=status, kind="form", action="open", message=message,
+                request_id=request.get("request_id"), selected_study=selected_study, session_id=session_id)
         try:
-            output_dir, written_count = _save_patient_study_state_copy(
-                parquet_data=parquet_data,
-                source_study_dir=source_study_dir,
-                output_dir_raw=output_path_str,
-            )
-        except Exception as e:
-            return (
-                f"Failed to save study state: {e}",
-                {**default_style, "color": "#a94442"},
-            )
+            capability = validate_request(request, selected_study, data_mode, session_id)
+            if request.get("error"):
+                raise ValueError(request["error"])
+            rows = _selected_map_rows(request.get("rows"))
+            name, heritage = _derive_primary_merge_defaults(rows)
+            proposed = capability.get("suggested_concept_id")
+            proposed = _exact_mapping_id(proposed) if proposed is not None else ""
+            mapped = _manual_mapping_rows(rows, dashboard_data, proposed or "0", name or "Merged concept", heritage, selected_study)
+            note = (f"Merge {len(mapped)} concepts in {heritage}, level {mapped[0]['ABSTRACTION_LEVEL']}. "
+                    "This applies to all records, comparisons and occurrence analyses in a private draft.")
+            result = form_result("info", note)
+            result["form"] = [{"display": "block", "border": "1px solid #d9e2ec", "borderRadius": "8px",
+                "padding": "12px", "backgroundColor": "#f8fbff", "marginBottom": "12px"},
+                proposed, name, heritage]
+            return result
+        except Exception as exc:
+            result = form_result("error", str(exc))
+            result["form"] = [{"display": "none"}, "", "", None]
+            return result
 
-        logger.info(
-            "Saved patient study state copy for %s to %s (%d files)",
-            selected_study,
-            str(output_dir),
-            written_count,
-        )
-        return (
-            f"Saved study state copy to {output_dir} ({written_count} file(s) written).",
-            {**default_style, "color": "#3c763d"},
-        )
+    def validate_request(request, selected_study, data_mode, session_id):
+        if request.get("study") != selected_study or request.get("session_id") != session_id:
+            raise ValueError("The study or session changed. Select concepts again in the current view.")
+        capability = _patient_mapping_capability(DATA_DIR, selected_study, session_id, data_mode)
+        if not capability.get("available"):
+            raise ValueError(capability.get("reason") or _MAPPING_READ_ONLY)
+        return capability
+
+    @app.callback(Output("mapping-operation-result-store", "data", allow_duplicate=True),
+        Input("mapping-action-request-store", "data"),
+        [State("selected-study-store", "data"), State("data-mode-store", "data"),
+         State("session-id-store", "data"), State("dashboard-data-store", "data"),
+         State("clustering-results-store", "data")], prevent_initial_call=True)
+    def execute_mapping_operation(request, selected_study, data_mode, session_id, dashboard_data,
+                                  clustering_results=None):
+        if not isinstance(request, dict) or request.get("action") not in {"open", "merge", "hierarchy", "correlation", "save"}:
+            return no_update
+        action = request["action"]
+        if action == "open":
+            return open_merge_form(request, selected_study, data_mode, session_id, dashboard_data)
+        kind = "save" if action == "save" else "merge"
+        try:
+            capability = validate_request(request, selected_study, data_mode, session_id)
+            if request.get("error"):
+                raise ValueError(request["error"])
+            if action == "save":
+                if not capability.get("can_save", True):
+                    raise ValueError("Saving study copies is disabled for this viewer.")
+                output = request.get("output_path")
+                if not isinstance(output, str) or not output.strip():
+                    raise ValueError("Enter a new output folder path before saving the study copy.")
+                from data.study_drafts import save_patient_study
+                result = save_patient_study(DATA_DIR, selected_study, session_id, output.strip(), request_id=request.get("request_id"))
+            else:
+                if action == "merge":
+                    rows = _manual_mapping_rows(request.get("rows"), dashboard_data,
+                        request.get("new_id"), request.get("new_name"), request.get("heritage"), selected_study)
+                else:
+                    rows = _suggestion_mapping_rows(request.get("rows"), dashboard_data, selected_study)
+                if (isinstance(clustering_results, dict)
+                        and clustering_results.get("_study_key") == selected_study
+                        and clustering_results.get("patient_assignments")):
+                    from data.study_drafts import remember_patient_clustering
+                    remember_patient_clustering(DATA_DIR, selected_study, session_id, clustering_results)
+                from data.study_drafts import merge_patient_study
+                result = merge_patient_study(DATA_DIR, selected_study, session_id, rows, request_id=request.get("request_id"))
+            result = dict(result)
+            client_request = request.get("request_id") or uuid.uuid4().hex
+            if result.get("request_id") and result["request_id"] != client_request:
+                result["backend_request_id"] = result["request_id"]
+            result["request_id"] = client_request
+            result.setdefault("session_id", session_id)
+            result.setdefault("selected_study", selected_study)
+            result.setdefault("kind", kind)
+            result["action"] = action
+            return result
+        except Exception as exc:
+            logger.warning("Patient mapping %s was rejected: %s", action, exc)
+            return dict(status="error", kind=kind, action=action, message=str(exc),
+                request_id=request.get("request_id") or uuid.uuid4().hex,
+                selected_study=selected_study, source_study=(selected_study or "").split("/")[0],
+                view_root=(selected_study or "").split("/")[0], session_id=session_id)

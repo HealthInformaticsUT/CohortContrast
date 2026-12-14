@@ -2,7 +2,7 @@ Package: CohortContrast
 Type: Package
 Title: Enrichment Analysis of Clinically Relevant Concepts in Common Data
     Model Cohort Data
-Version: 1.0.0
+Version: 1.1.0
 Maintainer: Markus Haug <markus.haug@ut.ee>
 Authors@R: c(
     person("Markus", "Haug", , "markus.haug@ut.ee", 
@@ -25,7 +25,7 @@ Encoding: UTF-8
 RoxygenNote: 7.3.3
 SystemRequirements: Python (>= 3.8)
 Imports:
-    dplyr (>= 1.0.4),
+    dplyr (>= 1.1.1),
     tibble,
     purrr,
     tidyr (>= 1.0.0),
@@ -34,7 +34,7 @@ Imports:
     utils,
     CDMConnector (>= 2.0.0),
     CohortConstructor (>= 0.6.0),
-    omopgenerics (= 1.3.2),
+    omopgenerics (>= 1.3.2),
     lubridate (>= 1.9.0),
     doParallel,
     parallel,
@@ -44,7 +44,7 @@ Imports:
     jsonlite (>= 1.8.0),
     nanoparquet (>= 0.4.0)
 Suggests: 
-    testthat (>= 3.0.0),
+    testthat (>= 3.1.7),
     PatientProfiles (>= 1.1.0),
     icd.data,
     duckdb,

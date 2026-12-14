@@ -416,13 +416,13 @@ runIcd10AtlasCase <- function(cdm, icd10code, longDesc, windowConfig,
       "Visit detail",
       "Death"
     ),
-    prevalenceCutOff = 1,
-    topK = FALSE,
+    minEnrichmentRatio = 1,
+    maxConcepts = FALSE,
     getSourceData = FALSE,
     runChi2YTests = TRUE,
     runLogitTests = TRUE,
     createOutputFiles = FALSE,
-    complName = studyName,
+    studyName = studyName,
     runRemoveTemporalBias = TRUE,
     removeTemporalBiasArgs = list(
       removeIdentified = TRUE,
@@ -448,7 +448,7 @@ runIcd10AtlasCase <- function(cdm, icd10code, longDesc, windowConfig,
 
   # Save a temporary patient-mode study only so that precomputeSummary() can
   # generate the final summary-mode folder.
-  CohortContrast:::saveResult(result, scratchRoot)
+  CohortContrast::saveCohortContrastStudy(result, file.path(scratchRoot, studyName))
 
   CohortContrast::precomputeSummary(
     studyPath = file.path(scratchRoot, studyName),

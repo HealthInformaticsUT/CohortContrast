@@ -1,371 +1,163 @@
-"""
-Prevalence/Enrichment plot visualization.
-"""
+"""Target and comparison prevalence with a labelled enrichment ratio."""
 
 from typing import Dict, List, Optional
+import re
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from config.constants import (
-    HERITAGE_ORDER,
-    MAX_ENRICHMENT_VALUE,
-    MAX_ENRICHMENT_LOG,
-)
-from utils.helpers import normalize_concept_id as _normalize_concept_id, format_heritage_label
+from config.constants import HERITAGE_ORDER, MAX_ENRICHMENT_VALUE, MAX_ENRICHMENT_LOG
+from data.occurrences import concept_row_key, row_occurrence
+from utils.helpers import get_percentage_axis_config
+
+
+def prevalence_key(row, heritage=None):
+    """Keep public occurrence and complete clinical scope, including old ordinal IDs."""
+    record = dict(row)
+    cid = record.get('CONCEPT_ID', record.get('concept_id', record.get('_concept_id')))
+    flag = record.get('IS_ORDINAL', record.get('is_ordinal', False))
+    ordinal = flag.strip().lower() in {'true', '1', 'yes', 'y'} if isinstance(flag, str) else bool(flag) if pd.notna(flag) else False
+    original = record.get('ORIGINAL_CONCEPT_ID', record.get('original_concept_id'))
+    number = row_occurrence(record)
+    if ordinal and original is not None and pd.notna(original):
+        cid = original
+    elif ordinal and cid is not None:
+        match = re.fullmatch(r'(.+)_(10|[1-9])', str(cid))
+        if match and (number is None or number == int(match.group(2))):
+            cid, number = match.group(1), int(match.group(2))
+    record.update(CONCEPT_ID=cid, OCCURRENCE=number,
+                  ABSTRACTION_LEVEL=record.get('ABSTRACTION_LEVEL', record.get('abstraction_level')),
+                  HERITAGE=heritage if heritage is not None else record.get('HERITAGE', record.get('heritage')))
+    return concept_row_key(record)
+
+
+def prevalence_entry(lookup, row, heritage=None):
+    """An exact missing value is authoritative; legacy scope must be unique."""
+    key = prevalence_key(row, heritage)
+    if key in lookup:
+        return lookup[key]
+    candidates = [(candidate, value) for candidate, value in lookup.items() if len(candidate) == 4
+                  and candidate[0] == key[0] and candidate[3] == key[3]
+                  and all(a is None or b is None or a == b for a, b in zip(candidate[1:3], key[1:3]))]
+    if len(candidates) == 1:
+        return candidates[0][1]
+    if candidates or any(len(candidate) == 4 and candidate[0] == key[0] and candidate[3] == key[3] for candidate in lookup):
+        return None
+    # Old callers may supply a three-part dictionary. It contains no level;
+    # current producers add such aliases only for an unambiguous family.
+    number = int(key[3]) if key[3] is not None else 0
+    for cid in (key[0], int(key[0]) if key[0] and key[0].lstrip('-').isdigit() else key[0]):
+        value = lookup.get((key[2], cid, number))
+        if value is not None:
+            return value
+    return None
+
+
+def prevalence_aliases(lookup):
+    """Keep older consumers only where a reduced key denotes one full row."""
+    aliases = {}
+    for key, value in lookup.items():
+        if len(key) == 4:
+            cid, _, heritage, number = key
+            aliases.setdefault((heritage, cid, int(number) if number is not None else 0), []).append(value)
+    return {**lookup, **{alias: values[0] for alias, values in aliases.items() if len(values) == 1}}
+
+
+def _prevalence_number(value):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if np.isfinite(value) and 0 <= value <= 1 else None
+
+
+def prevalence_ratio(numerator, denominator):
+    numerator, denominator = _prevalence_number(numerator), _prevalence_number(denominator)
+    if numerator is None or denominator is None:
+        return None
+    return numerator / denominator if denominator > 0 else np.inf if numerator > 0 else None
+
+
+def filter_by_cluster_prevalence(concepts, values, threshold):
+    """Apply a percentage threshold to the same scoped estimates as the plot."""
+    result = []
+    for row in concepts:
+        entry = prevalence_entry(values, row)
+        value = _prevalence_number(entry.get('prevalence')) if entry is not None else None
+        if value is not None and value * 100 >= threshold:
+            result.append(row)
+    return result
+
+
+def prevalence_values(record):
+    """Prefer the recorded comparator, including an explicit zero or withheld NA."""
+    target = _prevalence_number(record.get('TARGET_SUBJECT_PREVALENCE'))
+    if 'CONTROL_SUBJECT_PREVALENCE' in record or 'COMPARATOR_SUBJECT_PREVALENCE' in record:
+        comparison = _prevalence_number(record.get('CONTROL_SUBJECT_PREVALENCE', record.get('COMPARATOR_SUBJECT_PREVALENCE')))
+        return target, comparison, prevalence_ratio(target, comparison)
+    # Uncapped legacy ratios can locate the comparator. The old sentinel100
+    # cannot distinguish a zero denominator from a capped finite enrichment.
+    try:
+        ratio = float(record.get('PREVALENCE_DIFFERENCE_RATIO'))
+    except (TypeError, ValueError):
+        ratio = np.nan
+    comparison = target / ratio if target is not None and np.isfinite(ratio) and ratio > 0 and ratio != 100 else None
+    if comparison is None or _prevalence_number(comparison) is None:
+        return target, None, None
+    return target, comparison, ratio
 
 
 def create_prevalence_plot(
-    active_concepts: List[Dict],
-    dashboard_data: List[Dict],
-    y_labels_order: List[str],
-    heritage_groups_order: Dict[str, List[Dict]],
-    cluster_prevalence_data: Optional[Dict] = None,
-    show_all_background: bool = False
+    active_concepts: List[Dict], dashboard_data: List[Dict], y_labels_order: List[str],
+    heritage_groups_order: Dict[str, List[Dict]], cluster_prevalence_data: Optional[Dict] = None,
+    show_all_background: bool = False,
 ) -> go.Figure:
-    """
-    Create the prevalence/enrichment plot showing prevalence and enrichment for active concepts.
-    This plot is linked to the composite plot by sharing the same y-axis ordering.
-    
-    Args:
-        active_concepts: List of active concept dictionaries from dashboard table (with _show=True)
-        dashboard_data: Full dashboard data to get concept names and enrichment data
-        y_labels_order: List of y-axis labels in the order they appear in the composite plot
-        heritage_groups_order: Dictionary mapping heritage to list of items in display order
-        cluster_prevalence_data: Optional dict mapping (heritage, concept_id, ordinal) to cluster prevalence
-        show_all_background: If True and cluster_prevalence_data provided, show all as background
-        
-    Returns:
-        Plotly figure with bar charts showing prevalence and enrichment
-    """
-    if not active_concepts:
-        fig = go.Figure()
-        fig.add_annotation(
-            text="No active concepts selected.",
-            xref="paper", yref="paper",
-            x=0.5, y=0.5, showarrow=False,
-            font=dict(size=16, color="#666")
-        )
-        fig.update_layout(
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            plot_bgcolor="white"
-        )
-        return fig
-    
-    # Create concept lookup maps for efficient access
-    concept_map = {}
-    ordinal_map = {}  # Map (heritage, original_concept_id, ordinal) -> row
-    
-    for row in dashboard_data:
-        concept_id = row.get("_concept_id") or row.get("CONCEPT_ID")
-        if concept_id is not None:
-            concept_id_normalized = _normalize_concept_id(concept_id)
-            concept_map[concept_id_normalized] = row
-            concept_map[str(concept_id)] = row  # Backward compatibility
-        
-        # Build ordinal lookup map for efficient ordinal searches
-        if row.get("IS_ORDINAL", False):
-            original_id = row.get("ORIGINAL_CONCEPT_ID")
-            ordinal = row.get("ORDINAL", 0)
-            heritage = row.get("HERITAGE")
-            if original_id is not None and heritage is not None:
-                key = (str(heritage), _normalize_concept_id(original_id), ordinal)
-                ordinal_map[key] = row
-    
-    # Prepare plot data by iterating through heritage_groups_order
-    # This preserves the exact order and avoids ambiguous matches
-    plot_data = []
-    default_concept_info = {
-        "TARGET_SUBJECT_PREVALENCE": 0,
-        "PREVALENCE_DIFFERENCE_RATIO": 1.0
-    }
-    
-    for heritage in HERITAGE_ORDER:
-        if heritage not in heritage_groups_order:
-            continue
-        
-        for item in heritage_groups_order[heritage]:
-            y_label = item.get("concept_name")
-            if not y_label:
-                continue
-            
-            concept_id = item.get("concept_id") or item.get("_concept_id")
-            if concept_id is None:
-                continue
-            
-            # Look up concept info
-            concept_id_normalized = _normalize_concept_id(concept_id)
-            concept_info = concept_map.get(concept_id_normalized)
-            
-            # For ordinals, try ordinal_map if direct lookup failed
-            if not concept_info and item.get("is_ordinal", False):
-                original_concept_id = item.get("original_concept_id")
-                ordinal = item.get("ordinal", 0)
-                item_heritage = item.get("heritage")
-                if original_concept_id is not None and item_heritage is not None:
-                    ordinal_key = (str(item_heritage), _normalize_concept_id(original_concept_id), ordinal)
-                    concept_info = ordinal_map.get(ordinal_key)
-            
-            concept_info = concept_info or default_concept_info
-            
-            # Extract and validate prevalence and enrichment
-            target_prevalence = concept_info.get("TARGET_SUBJECT_PREVALENCE", 0)
-            if target_prevalence is None or pd.isna(target_prevalence):
-                target_prevalence = 0
-            
-            enrichment_ratio = concept_info.get("PREVALENCE_DIFFERENCE_RATIO", 1.0)
-            if enrichment_ratio is None or pd.isna(enrichment_ratio) or not np.isfinite(enrichment_ratio):
-                enrichment_ratio = 1.0
-            enrichment_ratio = min(enrichment_ratio, MAX_ENRICHMENT_VALUE)
-            enrichment_log = np.log10(max(enrichment_ratio, 1.0))
-            
-            # Store plot data
-            is_ordinal = item.get("is_ordinal", False)
-            item_heritage = item.get("heritage", "unknown")
-            ordinal = item.get("ordinal", 0)
-            lookup_concept_id = item.get("original_concept_id") if is_ordinal else concept_id
-            
-            plot_data.append({
-                "y_label": y_label,
-                "prevalence": target_prevalence,
-                "enrichment": enrichment_ratio,
-                "enrichment_log": enrichment_log,
-                "is_ordinal": is_ordinal,
-                "heritage": item_heritage,
-                "concept_id": lookup_concept_id,
-                "ordinal": ordinal
-            })
-    
-    if not plot_data:
-        fig = go.Figure()
-        fig.add_annotation(
-            text="No data available for active concepts.",
-            xref="paper", yref="paper",
-            x=0.5, y=0.5, showarrow=False,
-            font=dict(size=16, color="#666")
-        )
-        fig.update_layout(
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            plot_bgcolor="white"
-        )
-        return fig
-    
-    # Create lookup map from (heritage, concept_id, ordinal) to plot_data item
-    plot_data_map = {}
-    for item in plot_data:
-        heritage_key = item["heritage"] or "unknown"
-        concept_id_key = _normalize_concept_id(item["concept_id"]) if item["concept_id"] is not None else None
-        ordinal_key = item["ordinal"]
-        plot_data_map[(heritage_key, concept_id_key, ordinal_key)] = item
-    
-    # Get heritages with data
-    heritages_with_data = [h for h in HERITAGE_ORDER if h in heritage_groups_order and heritage_groups_order[h]]
-    
-    if not heritages_with_data:
-        fig = go.Figure()
-        fig.add_annotation(
-            text="No data available for active concepts.",
-            xref="paper", yref="paper",
-            x=0.5, y=0.5, showarrow=False,
-            font=dict(size=16, color="#666")
-        )
-        fig.update_layout(
-            xaxis=dict(visible=False),
-            yaxis=dict(visible=False),
-            plot_bgcolor="white"
-        )
-        return fig
-    
-    # Calculate row heights: 30px per concept per heritage panel
-    row_heights = [len(heritage_groups_order[h]) * 30 for h in heritages_with_data]
-    
-    # Create subplots - one row per heritage with proportional heights
-    fig = make_subplots(
-        rows=len(heritages_with_data),
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.05,
-        row_heights=row_heights,
-        subplot_titles=[format_heritage_label(h) for h in heritages_with_data]
-    )
-    
-    # Prepare colorbar configuration (only for first bar)
-    break_values = [0, 5, 10, 50, 100]
-    log_tick_positions = [0 if val == 0 else np.log10(val) for val in break_values]
-    tick_texts = [str(val) for val in break_values]
-    
-    # Add bars for each heritage - use heritage_groups_order to preserve exact order
-    for row_idx, heritage in enumerate(heritages_with_data, start=1):
-        items_from_order = heritage_groups_order[heritage]
-        
-        for y_idx, item_from_order in enumerate(items_from_order):
-            # Build lookup key using (heritage, concept_id, ordinal) for unambiguous mapping
-            heritage_key = heritage or "unknown"
-            is_ordinal_item = item_from_order.get("is_ordinal", False)
-            
-            if is_ordinal_item:
-                concept_id_key = _normalize_concept_id(item_from_order.get("original_concept_id"))
-            else:
-                concept_id_key = _normalize_concept_id(
-                    item_from_order.get("concept_id") or item_from_order.get("_concept_id")
-                )
-            
-            lookup_key = (heritage_key, concept_id_key, item_from_order.get("ordinal", 0))
-            plot_item = plot_data_map.get(lookup_key)
-            
-            if not plot_item:
-                continue  # Skip if not found (shouldn't happen, but handle gracefully)
-            
-            # Extract plot data
-            prevalence = plot_item["prevalence"]
-            enrichment = plot_item["enrichment"]
-            enrichment_log = plot_item["enrichment_log"]
-            is_ordinal = plot_item["is_ordinal"]
-            
-            # Configure visual properties
-            base_alpha = 0.4 if is_ordinal else 1.0
-            border_color = "#666666" if is_ordinal else "rgba(0,0,0,0)"
-            enrichment_log_for_color = min(max(enrichment_log, 0), MAX_ENRICHMENT_LOG)
-            
-            # Determine if we're showing cluster overlay
+    """Show measured prevalence as points; retain small, zero and unknown ratios."""
+    records = {prevalence_key(record): record for record in dashboard_data}
+    heritages = [h for h in HERITAGE_ORDER if heritage_groups_order.get(h)]
+    heritages.extend(h for h in heritage_groups_order if h not in HERITAGE_ORDER and heritage_groups_order[h])
+    if not active_concepts or not heritages:
+        return go.Figure()
+    fig = make_subplots(rows=len(heritages), cols=1, shared_xaxes=True,
+                        row_heights=[len(heritage_groups_order[h]) for h in heritages])
+    for row, heritage in enumerate(heritages, 1):
+        items = heritage_groups_order[heritage]
+        for y, item in enumerate(items):
+            record = prevalence_entry(records, item, heritage) or {}
+            target, comparison, ratio = prevalence_values(record)
+            opacity = 0.35 if show_all_background and cluster_prevalence_data else 1.0
+            if comparison is not None:
+                if target is not None:
+                    fig.add_trace(go.Scatter(x=[comparison, target], y=[y, y], mode='lines',
+                        line=dict(color='#AEB9BE', width=1.3), opacity=opacity,
+                        showlegend=False, hoverinfo='skip'), row=row, col=1)
+                fig.add_trace(go.Scatter(x=[comparison], y=[y], mode='markers', cliponaxis=False,
+                    marker=dict(symbol='circle-open', size=8, color='#747D82', line=dict(width=1.4)),
+                    opacity=opacity, showlegend=False,
+                    hovertemplate='Comparison prevalence: %{x:.2%}<extra></extra>'), row=row, col=1)
+            if target is not None:
+                fig.add_trace(go.Scatter(x=[target], y=[y], mode='markers', cliponaxis=False,
+                    marker=dict(size=8, color='#2F7180'), opacity=opacity, showlegend=False,
+                    hovertemplate='Target prevalence: %{x:.2%}<extra></extra>'), row=row, col=1)
+                ratio_text = 'NA' if ratio is None else '∞×' if np.isinf(ratio) else f'{ratio:,.3g}×'
+                fig.add_trace(go.Scatter(x=[target, target], y=[y - 0.26, y + 0.26], mode='text', cliponaxis=False,
+                    text=[f'<b>{target:.0%}</b>', ratio_text],
+                    textfont=dict(size=12, color='#2F7180'), showlegend=False, hoverinfo='skip'), row=row, col=1)
             if show_all_background and cluster_prevalence_data:
-                bg_alpha = base_alpha * 0.35  # Reduced for background
-                fg_alpha = base_alpha * 0.9   # Nearly full for cluster
-            else:
-                bg_alpha = base_alpha
-                fg_alpha = None
-            
-            # Add "All" bar trace (background when cluster selected, only bar otherwise)
-            fig.add_trace(
-                go.Bar(
-                    x=[prevalence],
-                    y=[y_idx],
-                    orientation='h',
-                    width=0.8,  # Full width
-                    marker=dict(
-                        color=[enrichment_log_for_color],
-                        colorscale='Viridis',
-                        cmin=0,
-                        cmax=MAX_ENRICHMENT_LOG,
-                        colorbar=None,
-                        line=dict(color=border_color, width=0.8 if is_ordinal else 0),
-                        opacity=bg_alpha
-                    ),
-                    showlegend=False,
-                    text=[f"{enrichment:.2f}" if enrichment < MAX_ENRICHMENT_VALUE else "Inf"] if not show_all_background else None,
-                    textposition="outside" if not show_all_background else None,
-                    textfont=dict(size=10, color="black") if not show_all_background else None,
-                    hovertemplate=f"All - Prevalence: {prevalence:.2%}<br>Enrichment: {enrichment:.2f}<extra></extra>"
-                ),
-                row=row_idx,
-                col=1
-            )
-            
-            # Add cluster overlay circle if we have cluster data
-            if show_all_background and cluster_prevalence_data:
-                # Get cluster prevalence for this concept
-                cluster_data = cluster_prevalence_data.get(lookup_key, {})
-                
-                # Debug: if not found, try alternative keys
-                if not cluster_data:
-                    # Try with concept_id directly (not original_concept_id)
-                    direct_concept_id = _normalize_concept_id(
-                        item_from_order.get("concept_id") or item_from_order.get("_concept_id")
-                    )
-                    alt_key = (heritage_key, direct_concept_id, item_from_order.get("ordinal", 0))
-                    cluster_data = cluster_prevalence_data.get(alt_key, {})
-                    
-                cluster_prevalence = cluster_data.get("prevalence", 0)
-                cluster_enrichment = cluster_data.get("enrichment", 1.0)
-                
-                # Skip drawing circle if prevalence is 0
-                if cluster_prevalence <= 0:
-                    continue
-                
-                if cluster_enrichment is None or pd.isna(cluster_enrichment) or not np.isfinite(cluster_enrichment):
-                    cluster_enrichment = 1.0
-                cluster_enrichment = min(cluster_enrichment, MAX_ENRICHMENT_VALUE)
-                cluster_enrichment_log = np.log10(max(cluster_enrichment, 1.0))
-                cluster_enrichment_log_for_color = min(max(cluster_enrichment_log, 0), MAX_ENRICHMENT_LOG)
-                
-                # Compute color from Viridis colorscale - same as bars
-                # Normalize to 0-1 range based on log enrichment
-                color_norm = cluster_enrichment_log_for_color / MAX_ENRICHMENT_LOG if MAX_ENRICHMENT_LOG > 0 else 0
-                color_norm = min(max(color_norm, 0), 1)
-                
-                # Use plotly.colors to sample from Viridis
-                import plotly.colors as pc
-                cluster_marker_color = pc.sample_colorscale('Viridis', [color_norm])[0]
-                
-                # Add circle marker at cluster prevalence position
-                # Label position: left if prevalence >= 50%, right if < 50%
-                label_position = "middle left" if cluster_prevalence >= 0.5 else "middle right"
-                
-                fig.add_trace(
-                    go.Scatter(
-                        x=[cluster_prevalence],
-                        y=[y_idx],
-                        mode='markers+text',
-                        marker=dict(
-                            size=14,
-                            color=cluster_marker_color,
-                            line=dict(color='#E74C3C', width=2),  # Red border
-                            symbol='circle'
-                        ),
-                        text=[f"{cluster_enrichment:.2f}"],
-                        textposition=label_position,
-                        textfont=dict(size=9, color="#E74C3C"),  # Red text for cluster
-                        showlegend=False,
-                        hovertemplate=f"Cluster - Prevalence: {cluster_prevalence:.2%}<br>Enrichment: {cluster_enrichment:.2f}<extra></extra>"
-                    ),
-                    row=row_idx,
-                    col=1
-                )
-            
-    # Calculate total plot height
-    plot_height = sum(row_heights) + (len(heritages_with_data) - 1) * 10 + 160
-    
-    # Update layout (colorbar is created separately in combined figure)
-    fig.update_layout(
-        title="Prevalence/Enrichment",
-        height=plot_height,
-        showlegend=False,
-        plot_bgcolor="white",
-        paper_bgcolor="white",
-        margin=dict(l=50, r=50, t=80, b=25),  # Standard bottom margin
-        dragmode=False,
-        hovermode=False
-    )
-    
-    # Update x-axes (shared, show percentage)
-    for row_idx in range(1, len(heritages_with_data) + 1):
-        fig.update_xaxes(
-            title_text="Prevalence" if row_idx == len(heritages_with_data) else "",
-            tickformat=".0%",
-            fixedrange=True,
-            row=row_idx,
-            col=1
-        )
-    
-    # Update y-axes (no labels, same range as composite plot)
-    for row_idx, heritage in enumerate(heritages_with_data, start=1):
-        num_concepts = len(heritage_groups_order[heritage])
-        fig.update_yaxes(
-            tickmode='array',
-            tickvals=list(range(num_concepts)),
-            ticktext=[""] * num_concepts,
-            range=[num_concepts - 0.5, -0.5],
-            showticklabels=False,
-            showgrid=False,
-            title="",
-            fixedrange=True,
-            row=row_idx,
-            col=1
-        )
-    
+                cluster = prevalence_entry(cluster_prevalence_data, item, heritage)
+                if cluster is not None and _prevalence_number(cluster.get('prevalence')) is not None:
+                    enrichment = cluster.get('enrichment')
+                    label = ('NA' if enrichment is None or pd.isna(enrichment) else
+                             '∞×' if np.isinf(enrichment) else f'{enrichment:,.3g}×')
+                    fig.add_trace(go.Scatter(x=[cluster['prevalence']], y=[y], mode='markers',
+                        marker=dict(symbol='diamond', size=9, color='#D47B32'), showlegend=False,
+                        customdata=[[enrichment]],
+                        hovertemplate=('Selected cluster prevalence: %{x:.2%}'
+                                       '<br>Enrichment vs comparison: ' + label + '<extra></extra>')), row=row, col=1)
+        fig.update_xaxes(range=[0, 1], fixedrange=True, row=row, col=1, **get_percentage_axis_config(0, 1))
+        fig.update_yaxes(range=[len(items)-0.5, -0.5], visible=False, row=row, col=1)
+    fig.update_layout(showlegend=False, plot_bgcolor='white', paper_bgcolor='white')
     return fig
 
 
@@ -558,5 +350,4 @@ def create_enrichment_colorbar_figure() -> go.Figure:
     )
     
     return fig
-
 

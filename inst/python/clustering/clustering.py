@@ -2,19 +2,19 @@
 Patient clustering functions.
 """
 
-from typing import Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 import hashlib
 import json
 import numpy as np
 import pandas as pd
-from sklearn.decomposition import PCA
-from sklearn.preprocessing import StandardScaler
-from sklearn.cluster import MiniBatchKMeans
-from sklearn_extra.cluster import KMedoids
-from sklearn.metrics import silhouette_score
+
+if TYPE_CHECKING:
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
 
 from config.constants import CLUSTER_COLORS
 from utils.helpers import normalize_concept_id, get_unique_occurrences
+from data.time_origin import validate_time_origin
 
 
 # =============================================================================
@@ -96,12 +96,14 @@ def build_patient_feature_matrix(
     events_df: pd.DataFrame,
     all_patients: List[int],
     time_col: str = "TIME_OFFSET",
+    time_origin_days: int = 0,
 ) -> pd.DataFrame:
     """Build unweighted clustering features from patient event data.
 
     For each concept, this produces three patient-level features:
     presence, log-count, and earliness based on first occurrence time.
     """
+    time_origin_days = validate_time_origin(time_origin_days)
     if events_df.empty:
         return pd.DataFrame(index=pd.Index(all_patients, name="PERSON_ID"))
 
@@ -113,7 +115,8 @@ def build_patient_feature_matrix(
 
     stats_df["presence"] = 1.0
     stats_df["log_count"] = np.log1p(stats_df["count"])
-    stats_df["earliness"] = 1.0 / (1.0 + stats_df["first_time"] / 30.0)
+    reference_time = stats_df["first_time"] + time_origin_days
+    stats_df["earliness"] = 1.0 / (1.0 + reference_time / 30.0)
 
     presence_pivot = stats_df.pivot_table(
         index="PERSON_ID",
@@ -186,8 +189,8 @@ def _nearest_representative_labels(points: np.ndarray, representatives: np.ndarr
 
 def _assign_sampled_clusters_to_full_cohort(
     feature_df: pd.DataFrame,
-    scaler: StandardScaler,
-    pca: PCA,
+    scaler: "StandardScaler",
+    pca: "PCA",
     representatives: np.ndarray,
     batch_size: int = _CLUSTER_ASSIGN_BATCH_SIZE,
 ) -> np.ndarray:
@@ -211,6 +214,11 @@ def _cluster_feature_matrix_once(
     sampled: bool,
 ) -> Dict:
     """Cluster a feature matrix, optionally training on a sampled subset only."""
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
+    from sklearn_extra.cluster import KMedoids
+    from sklearn.metrics import silhouette_score
+
     num_patients = len(feature_df)
     if num_patients < 2:
         raise ValueError("Need at least two patients for clustering")
@@ -293,6 +301,11 @@ def _cluster_feature_matrix_minibatch(
     k_value: Optional[int],
 ) -> Dict:
     """Cluster a feature matrix with MiniBatchKMeans for large cohorts."""
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
+    from sklearn.cluster import MiniBatchKMeans
+    from sklearn.metrics import silhouette_score
+
     num_patients = len(feature_df)
     if num_patients < 2:
         raise ValueError("Need at least two patients for clustering")
@@ -415,7 +428,143 @@ def cluster_patient_features(
     }
 
 
-def perform_patient_clustering(
+def _patient_clinical_keys(patients, clinical_key):
+    """Normalize repeated plain clinical triples without copying whole rows."""
+    columns = ("CONCEPT_ID", "ABSTRACTION_LEVEL", "HERITAGE")
+    def original():
+        return [clinical_key(row) for row in patients.to_dict("records")]
+    if (type(patients) is not pd.DataFrame or patients.empty or
+            not patients.columns.is_unique or not all(column in patients for column in columns)):
+        return original()
+    values = [patients[column].tolist() for column in columns]
+    # Keep mixed types, nulls, extension/custom scalars and signed zero on the
+    # established path. Raw equality must never collapse distinct text keys.
+    for items in values:
+        types = {type(value) for value in items}
+        if len(types) != 1 or next(iter(types)) not in (str, int, float, bool):
+            return original()
+        if float in types and any(np.isnan(value) or value == 0 and np.signbit(value) for value in items):
+            return original()
+    normalized = {}
+    result = []
+    for key in zip(*values):
+        if key not in normalized:
+            normalized[key] = clinical_key(dict(zip(columns, key)))
+        result.append(normalized[key])
+    return result
+
+
+def _clustering_event_positions(events):
+    """Index plain event IDs once, preserving exact-before-alias matching."""
+    if (type(events) is not pd.DataFrame or not events.columns.is_unique
+            or "CONCEPT_ID" not in events
+            or not all(type(value) is str for value in events.CONCEPT_ID.drop_duplicates())):
+        return None
+    exact = events.groupby("CONCEPT_ID", sort=False).indices
+    normalized = events.CONCEPT_ID.str.replace('.0', '', regex=False)
+    aliases = events.groupby(normalized, sort=False).indices
+    return exact, aliases
+
+
+def _all_clustering_timing_rows(patients):
+    """Read All timing inputs once; unusual scalar boxing keeps the old path."""
+    columns = ("CONCEPT_ID", "PERSON_ID", "TIME_TO_EVENT")
+    if (type(patients) is not pd.DataFrame or not patients.columns.is_unique
+            or not all(column in patients for column in columns)
+            or patients.PERSON_ID.dtype.kind not in "iu"):
+        return None
+    plain = (type(None), str, bool, int, float, list, tuple, np.ndarray, pd.Series,
+             np.bool_, np.int8, np.int16, np.int32, np.int64,
+             np.uint8, np.uint16, np.uint32, np.uint64, np.float16, np.float32, np.float64)
+    if not all(type(value) in plain for value in patients.TIME_TO_EVENT):
+        return None
+    return zip(patients.CONCEPT_ID, patients.PERSON_ID, patients.TIME_TO_EVENT)
+
+
+def perform_patient_clustering(data_patients, data_initial, dashboard_data, concept_limit=60,
+                               cluster_range=(2, 5), pca_components=20, time_window=180, k_value=None,
+                               occurrence_mode=None, named_comparison=False, comparison_scope=None,
+                               time_origin_days=0):
+    """Keep full membership and clinical feature keys for named/numbered views."""
+    from data.occurrences import (normalize_occurrence, occurrence_number, concept_row_key, event_times, project_occurrences)
+    time_origin_days = validate_time_origin(time_origin_days)
+    if occurrence_mode is None and "OCCURRENCE" in data_patients:
+        marks = data_patients.OCCURRENCE.dropna().unique()
+        occurrence_mode = marks[0] if len(marks) == 1 else None
+    mode = normalize_occurrence(occurrence_mode)
+    if mode == "all" and not named_comparison:
+        return _perform_patient_clustering_legacy(data_patients, data_initial, dashboard_data,
+            concept_limit, cluster_range, pca_components, time_window, k_value,
+            time_origin_days=time_origin_days,
+            _cache_scope=({"time_origin_days": time_origin_days, "comparison": comparison_scope}
+                          if time_origin_days else None))
+    initial = data_initial.loc[data_initial.COHORT_DEFINITION_ID.astype(str) == "target"].copy()
+    public_ids = {normalize_concept_id(value): value for value in initial.SUBJECT_ID.drop_duplicates()}
+    internal_ids = {value: index for index, value in enumerate(public_ids)}
+    catalog = {}
+    def clinical_key(row):
+        return concept_row_key({**row, "OCCURRENCE": None})[:3]
+    def encode(key):
+        return json.dumps(key, separators=(",", ":"))
+    for row in dashboard_data:
+        if mode == "all" and row.get("IS_ORDINAL", False):
+            continue
+        key = clinical_key(row)
+        if key not in catalog or not row.get("IS_ORDINAL", False):
+            catalog[key] = row
+    patients = data_patients.loc[data_patients.COHORT_DEFINITION_ID.astype(str) == "target"].copy()
+    patients["_clinical_key"] = _patient_clinical_keys(patients, clinical_key)
+    patients = patients.loc[patients._clinical_key.isin(catalog)].copy()
+    encoded_keys = {key: encode(key) for key in catalog}
+    patients["CONCEPT_ID"] = patients._clinical_key.map(encoded_keys.__getitem__)
+    patients["PERSON_ID"] = patients.PERSON_ID.map(lambda value: internal_ids.get(normalize_concept_id(value)))
+    patients = patients.loc[patients.PERSON_ID.notna()].copy()
+    patients["PERSON_ID"] = patients.PERSON_ID.astype(int)
+    encoded_features = [{**row, "CONCEPT_ID": encode(key), "_concept_id": encode(key),
+                         "IS_ORDINAL": False, "ORDINAL": 0} for key, row in catalog.items()]
+    result = _perform_patient_clustering_legacy(patients, initial, encoded_features,
+        concept_limit, cluster_range, pca_components, time_window, k_value,
+        _all_patients=list(internal_ids.values()),
+        _cache_scope={"comparison": comparison_scope, "mode": mode, "members": list(public_ids),
+                      **({"time_origin_days": time_origin_days} if time_origin_days else {})},
+        time_origin_days=time_origin_days)
+    assignments = result["patient_assignments"].copy()
+    if not assignments.empty:
+        decoded_ids = {index: public_ids[value] for value, index in internal_ids.items()}
+        assignments["patient_id"] = assignments.patient_id.map(decoded_ids)
+    summary = result["summary_matrix"].copy()
+    if not summary.empty:
+        metadata = {encode(key): row for key, row in catalog.items()}
+        source_ids = summary.concept_id.copy()
+        for column in ("CONCEPT_ID", "ABSTRACTION_LEVEL", "HERITAGE"):
+            summary[column] = source_ids.map(lambda value: metadata[value].get(column, -1 if column == "ABSTRACTION_LEVEL" else None))
+        summary["concept_id"] = summary.CONCEPT_ID
+        summary["concept_name"] = source_ids.map(lambda value: metadata[value].get("CONCEPT_NAME", metadata[value]["CONCEPT_ID"]))
+        summary["OCCURRENCE"] = pd.array([occurrence_number(mode)] * len(summary), dtype="Int64")
+        summary["ORDINAL"] = summary.OCCURRENCE.copy()
+        summary["IS_ORDINAL"] = False
+        cluster_lookup = dict(zip(result["patient_assignments"].patient_id, result["patient_assignments"].cluster))
+        timing = {}
+        frequency = {}
+        timing_rows = _all_clustering_timing_rows(patients) if mode == "all" else None
+        if timing_rows is None:
+            timing_rows = ((row["CONCEPT_ID"], row["PERSON_ID"], row["TIME_TO_EVENT"])
+                           for row in project_occurrences(patients, mode).to_dict("records"))
+        for concept, person, recorded in timing_rows:
+            key = (concept, cluster_lookup.get(person))
+            times = event_times(recorded)
+            timing.setdefault(key, []).extend(times)
+            frequency.setdefault(key, {}).setdefault(person, set()).update(times)
+        summary["median_days"] = [float(np.median(timing[(cid, cluster)])) if timing.get((cid, cluster)) else np.nan
+                                  for cid, cluster in zip(source_ids, summary.cluster)]
+        summary["time_median"] = summary.median_days
+        summary["median_count"] = [float(np.median([len(times) for times in frequency.get((cid, cluster), {}).values() if times]))
+                                   if any(frequency.get((cid, cluster), {}).values()) else np.nan
+                                   for cid, cluster in zip(source_ids, summary.cluster)]
+    return {**result, "summary_matrix": summary, "patient_assignments": assignments}
+
+
+def _perform_patient_clustering_legacy(
     data_patients: pd.DataFrame,
     data_initial: pd.DataFrame,
     dashboard_data: List[Dict],
@@ -423,7 +572,10 @@ def perform_patient_clustering(
     cluster_range: Tuple[int, int] = (2, 5),
     pca_components: int = 20,
     time_window: int = 180,  # Kept for API compatibility but no longer used for filtering
-    k_value: Optional[int] = None
+    k_value: Optional[int] = None,
+    _all_patients=None,
+    _cache_scope=None,
+    time_origin_days=0,
 ) -> Dict:
     """
     Perform patient clustering based on concept occurrence patterns.
@@ -448,6 +600,7 @@ def perform_patient_clustering(
         Dictionary with summary_matrix, patient_assignments, best_silhouette_score, optimal_cluster_count
     """
     global _clustering_cache
+    time_origin_days = validate_time_origin(time_origin_days)
     
     # Check cache first
     cache_key = _compute_cache_key(
@@ -455,13 +608,14 @@ def perform_patient_clustering(
         cluster_range, time_window, k_value
     )
     
+    if _all_patients is not None:
+        cache_key += ":membership:" + hashlib.sha256(json.dumps(list(_all_patients)).encode()).hexdigest()
+    if _cache_scope is not None:
+        cache_key += ":scope:" + hashlib.sha256(json.dumps(_cache_scope, sort_keys=True).encode()).hexdigest()
+    if time_origin_days:
+        cache_key += f":time_origin_days:{time_origin_days}"
     if cache_key in _clustering_cache:
         return _clustering_cache[cache_key]
-    
-    from sklearn.decomposition import PCA
-    from sklearn.preprocessing import StandardScaler
-    from sklearn_extra.cluster import KMedoids
-    from sklearn.metrics import silhouette_score
     
     # Step 1: Expand event times (vectorized)
     # IMPORTANT: Only use target cohort patients for clustering
@@ -544,12 +698,13 @@ def perform_patient_clustering(
         }
     
     # Step 3: Build patient × concept feature matrix (vectorized)
-    all_patients = sorted(events_df['PERSON_ID'].unique())
+    all_patients = list(_all_patients) if _all_patients is not None else sorted(events_df['PERSON_ID'].unique())
     
     # Filter events to top concepts only
     top_concepts_set = set(top_concepts)
     events_top = events_df[events_df['CONCEPT_ID'].isin(top_concepts_set)].copy()
-    feature_df = build_patient_feature_matrix(events_top, all_patients, time_col="TIME_OFFSET")
+    feature_df = build_patient_feature_matrix(events_top, all_patients, time_col="TIME_OFFSET",
+                                             time_origin_days=time_origin_days)
     
     if feature_df.empty or len(feature_df.columns) == 0:
         return {
@@ -596,7 +751,7 @@ def perform_patient_clustering(
     
     # Calculate statistics per concept-cluster combination
     if events_with_cluster.empty:
-        summary_matrix = pd.DataFrame(columns=['concept_id', 'concept_name', 'cluster', 'prevalence', 'count_category', 'median_days'])
+        summary_matrix = pd.DataFrame(columns=['concept_id', 'concept_name', 'cluster', 'prevalence', 'count_category', 'median_days', 'time_median', 'median_count'])
     else:
         # Group by concept and cluster
         grouped = events_with_cluster.groupby(['CONCEPT_ID', 'cluster'])
@@ -607,6 +762,7 @@ def perform_patient_clustering(
         # Calculate first occurrence per patient, then median
         first_occurrence = events_with_cluster.groupby(['CONCEPT_ID', 'cluster', 'PERSON_ID'])['TIME_OFFSET'].min()
         median_days_df = first_occurrence.groupby(['CONCEPT_ID', 'cluster']).median().reset_index(name='median_days')
+        time_median_df = grouped['TIME_OFFSET'].median().reset_index(name='time_median')
         
         # Calculate occurrence count per patient, then median
         occurrence_counts = events_with_cluster.groupby(['CONCEPT_ID', 'cluster', 'PERSON_ID']).size()
@@ -614,6 +770,7 @@ def perform_patient_clustering(
         
         # Merge all statistics
         summary_stats = patient_counts.merge(median_days_df, on=['CONCEPT_ID', 'cluster'], how='outer')
+        summary_stats = summary_stats.merge(time_median_df, on=['CONCEPT_ID', 'cluster'], how='outer')
         summary_stats = summary_stats.merge(median_count_df, on=['CONCEPT_ID', 'cluster'], how='outer')
         
         # Calculate total patients per cluster
@@ -634,6 +791,12 @@ def perform_patient_clustering(
                 return "3+"
         
         summary_stats['count_category'] = summary_stats['median_count'].apply(get_count_category)
+        # Preserve the legacy coarse category, while the new numeric detail
+        # follows the shared unique-timing occurrence definition across records.
+        distinct_counts = events_with_cluster.groupby(['CONCEPT_ID', 'cluster', 'PERSON_ID'])['TIME_OFFSET'].nunique()
+        distinct_medians = distinct_counts.groupby(['CONCEPT_ID', 'cluster']).median()
+        summary_stats['median_count'] = [distinct_medians.loc[(cid, cluster)]
+                                         for cid, cluster in zip(summary_stats.CONCEPT_ID, summary_stats.cluster)]
         
         # Add concept names
         summary_stats['concept_id'] = summary_stats['CONCEPT_ID']
@@ -647,7 +810,7 @@ def perform_patient_clustering(
         ])
         
         summary_matrix = all_combinations.merge(
-            summary_stats[['CONCEPT_ID', 'cluster', 'prevalence', 'count_category', 'median_days', 'concept_name']],
+            summary_stats[['CONCEPT_ID', 'cluster', 'prevalence', 'count_category', 'median_days', 'time_median', 'median_count', 'concept_name']],
             on=['CONCEPT_ID', 'cluster'],
             how='left'
         )
@@ -655,7 +818,7 @@ def perform_patient_clustering(
         summary_matrix['count_category'] = summary_matrix['count_category'].fillna("1")
         summary_matrix['concept_id'] = summary_matrix['CONCEPT_ID']
         summary_matrix['concept_name'] = summary_matrix['CONCEPT_ID'].map(concept_name_map).fillna(summary_matrix['CONCEPT_ID'])
-        summary_matrix = summary_matrix[['concept_id', 'concept_name', 'cluster', 'prevalence', 'count_category', 'median_days']]
+        summary_matrix = summary_matrix[['concept_id', 'concept_name', 'cluster', 'prevalence', 'count_category', 'median_days', 'time_median', 'median_count']]
     
     # Step 8: Add ALL main concepts from dashboard_data to summary matrix (not just top_concepts)
     # This ensures all active main concepts are included in the clustering plot
@@ -682,14 +845,22 @@ def perform_patient_clustering(
     if missing_concept_ids:
         # Collect additional rows for missing concepts
         additional_rows = []
+        event_positions = _clustering_event_positions(events_df)
         
         for concept_id in missing_concept_ids:
             # Try multiple ID formats for matching
-            concept_events = events_df[events_df['CONCEPT_ID'].astype(str) == str(concept_id)]
-            if concept_events.empty:
-                # Try without .0
-                norm_id = str(concept_id).replace('.0', '')
-                concept_events = events_df[events_df['CONCEPT_ID'].astype(str).str.replace('.0', '', regex=False) == norm_id]
+            if event_positions is None:
+                concept_events = events_df[events_df['CONCEPT_ID'].astype(str) == str(concept_id)]
+                if concept_events.empty:
+                    # Try without .0
+                    norm_id = str(concept_id).replace('.0', '')
+                    concept_events = events_df[events_df['CONCEPT_ID'].astype(str).str.replace('.0', '', regex=False) == norm_id]
+            else:
+                exact, aliases = event_positions
+                positions = exact.get(str(concept_id))
+                if positions is None:
+                    positions = aliases.get(str(concept_id).replace('.0', ''), [])
+                concept_events = events_df.iloc[positions]
             
             
             for cluster_label in [f'C{i+1}' for i in range(optimal_k)]:
@@ -712,9 +883,10 @@ def perform_patient_clustering(
                         count_category = "2"
                     else:
                         count_category = "3+"
+                    median_count = cluster_events.groupby('PERSON_ID')['TIME_OFFSET'].nunique().median()
                 else:
                     median_days = np.nan
-                    median_count = 0
+                    median_count = np.nan
                     count_category = "1"
                 
                 # Get concept name from dashboard_data
@@ -731,7 +903,9 @@ def perform_patient_clustering(
                     'cluster': cluster_label,
                     'prevalence': prevalence,
                     'count_category': count_category,
-                    'median_days': median_days
+                    'median_days': median_days,
+                    'time_median': cluster_events['TIME_OFFSET'].median() if len(cluster_events) else np.nan,
+                    'median_count': median_count,
                 })
         
         # Append additional rows to summary matrix

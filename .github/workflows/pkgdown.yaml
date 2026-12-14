@@ -1,0 +1,84 @@
+# Build the package website from the same source revision as each main push.
+# Pages currently publishes the root of gh-pages, so keep that source unchanged.
+name: Package website
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pkgdown-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pkgdown:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: r-lib/actions/setup-pandoc@v2
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::pkgdown, local::.
+          needs: website
+
+      - name: Build package website
+        # Render example code without starting database or Python workflows.
+        run: pkgdown::build_site_github_pages(examples = FALSE, new_process = FALSE, install = FALSE)
+        shell: Rscript {0}
+
+      - name: Publish website files
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: JamesIves/github-pages-deploy-action@d92aa235d04922e8f08b40ce78cc5442fcfbfa2f # v4.8.0
+        with:
+          branch: gh-pages
+          folder: docs
+          clean: false
+
+      # GITHUB_TOKEN pushes do not trigger a legacy Pages build automatically.
+      # Request it explicitly and wait for the published revision to finish.
+      - name: Build and verify GitHub Pages deployment
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/pages" --jq '.build_type == "legacy" and .source.branch == "gh-pages" and .source.path == "/"' |
+            grep -qx true || { echo "This workflow expects Pages to publish gh-pages from its root."; exit 1; }
+          pages_commit="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/gh-pages" --jq '.object.sha')"
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/pages/builds"
+          for attempt in {1..80}; do
+            build="$(gh api "repos/${GITHUB_REPOSITORY}/pages/builds/latest")"
+            status="$(jq -r '.status' <<< "$build")"
+            commit="$(jq -r '.commit' <<< "$build")"
+            if [[ "$commit" == "$pages_commit" && "$status" == 'built' ]]; then
+              echo "GitHub Pages deployed ${pages_commit}."
+              exit 0
+            fi
+            if [[ "$commit" == "$pages_commit" && "$status" == 'errored' ]]; then
+              jq -r '.error.message // "GitHub Pages build failed."' <<< "$build"
+              exit 1
+            fi
+            echo "Waiting for GitHub Pages: ${status} (${commit})."
+            sleep 10
+          done
+          echo "Timed out waiting for GitHub Pages to deploy ${pages_commit}."
+          exit 1

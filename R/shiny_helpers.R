@@ -549,7 +549,7 @@ calculateMedianTransitions <- function(data) {
 
   # Step 7: Aggregate median per concept pair
   result <- dt[
-    , .(MEDIAN_TRANSITION_TIME = stats::median(TRANSITION_TIME, na.rm = TRUE)),
+    , .(MEDIAN_TRANSITION_TIME = as.numeric(stats::median(TRANSITION_TIME, na.rm = TRUE))),
     by = .(CONCEPT_ID_1, CONCEPT_ID_2)
   ]
 

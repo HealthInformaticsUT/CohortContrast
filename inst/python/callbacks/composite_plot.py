@@ -9,27 +9,13 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, callback_context, no_update
-from plotly.subplots import make_subplots
 
 from callbacks.composite_helpers import (
     apply_passed_concept_filter_to_table as _apply_passed_concept_filter_to_table,
     build_passed_concept_ids as _build_passed_concept_ids,
-    compute_age_axis_range as _compute_age_axis_range,
-    compute_male_prop_axis_range as _compute_male_prop_axis_range,
+    restore_top_n_candidates,
     extract_first_time as _extract_first_time,
     expand_id_set as _expand_id_set,
-    get_trace_row as _get_trace_row,
-)
-from callbacks.composite_cluster_columns import (
-    add_cluster_columns_to_figure as _add_cluster_columns_to_figure,
-)
-from callbacks.composite_layout_helpers import (
-    add_base_column_backgrounds as _add_base_column_backgrounds,
-    add_combined_column_titles as _add_combined_column_titles,
-    add_overall_age_reference_lines as _add_overall_age_reference_lines,
-    add_overall_male_reference_lines as _add_overall_male_reference_lines,
-    update_combined_x_axes as _update_combined_x_axes,
-    update_combined_y_axes as _update_combined_y_axes,
 )
 from callbacks.composite_stats_helpers import (
     build_patient_cluster_age_stats as _build_patient_cluster_age_stats,
@@ -38,27 +24,19 @@ from callbacks.composite_stats_helpers import (
     build_summary_age_stats as _build_summary_age_stats,
     build_summary_cluster_overlay_data as _build_summary_cluster_overlay_data,
 )
-from callbacks.common import load_study_parquet_data
-from config.constants import (
-    BOTTOM_MARGIN_COMBINED,
-    HERITAGE_ORDER,
-    HORIZONTAL_SPACING,
-    MIN_PLOT_AREA_COMBINED,
-    PIXELS_PER_CONCEPT_COMBINED,
-    SMALL_GAP_COMBINED,
-    TOP_MARGIN_COMBINED,
-    VERTICAL_SPACING,
-)
+from callbacks.common import load_study_parquet_data, records_match_study, clustering_for_study
+from data.comparisons import annotate_comparison
+from data.occurrences import row_occurrence, apply_occurrence_labels, occurrence_columns, patient_rows_for_concept, event_times, normalize_occurrence, concept_row_key
+from data.time_origin import read_time_origin, has_time_origin, apply_time_origin_labels
+from config.constants import HERITAGE_ORDER
 from data.loader import get_available_cluster_k_values, load_clustering_file
-from plots.age import calculate_age_stats, create_age_plot
+from plots.age import calculate_age_stats, create_age_plot, age_stat_entry
 from plots.composite import create_composite_plot
-from plots.male_proportion import calculate_male_prop_stats, create_male_prop_plot
-from plots.prevalence import create_prevalence_plot
+from plots.composite_layout import assemble_composite
+from plots.male_proportion import calculate_male_prop_stats, create_male_prop_plot, summary_male_prop_stats, male_stat_entry
+from plots.prevalence import create_prevalence_plot, filter_by_cluster_prevalence
 from utils.helpers import (
-    build_cluster_prevalence_lookup,
     create_empty_figure,
-    extend_range_with_stats,
-    filter_concepts_by_cluster_prevalence,
     filter_top_n_concepts_by_sd,
     get_unique_occurrences,
     get_default_container_style,
@@ -115,6 +93,8 @@ def _build_export_heritage_groups(active_concepts: List[Dict]) -> Dict[str, List
 
 
 def _extract_ordinal_number(concept: Dict) -> int:
+    if "OCCURRENCE" in concept or "occurrence" in concept:
+        return row_occurrence(concept) or 0
     ordinal_raw = concept.get("ORDINAL")
     if ordinal_raw is None:
         ordinal_raw = concept.get("ordinal")
@@ -201,11 +181,7 @@ def _format_ci(low, high, *, decimals: int = 2) -> str:
 def _normalize_person_id(value) -> str:
     if value is None:
         return ""
-    value_str = str(value).replace(".0", "")
-    try:
-        return str(int(float(value_str)))
-    except (TypeError, ValueError):
-        return value_str
+    return _normalize_concept_id(value)
 
 
 def _compute_patient_cluster_metrics_for_concept(
@@ -222,65 +198,18 @@ def _compute_patient_cluster_metrics_for_concept(
     if total_cluster_patients == 0:
         return 0.0, np.nan
 
-    is_ordinal = _is_ordinal_concept_row(concept)
-    ordinal = _extract_ordinal_number(concept)
-    concept_id = concept.get("CONCEPT_ID") or concept.get("_concept_id") or concept.get("concept_id")
-    original_concept_id = concept.get("ORIGINAL_CONCEPT_ID") or concept.get("original_concept_id")
-    lookup_concept_id = original_concept_id if is_ordinal and original_concept_id is not None else concept_id
-    if lookup_concept_id is None:
-        return 0.0, np.nan
-
-    normalized_concept_id = str(_normalize_concept_id(lookup_concept_id))
-    concept_data = target_patients_df[
-        target_patients_df["__concept_norm"] == normalized_concept_id
-    ].copy()
-
-    heritage_value = concept.get("HERITAGE") or concept.get("heritage")
-    if heritage_col and heritage_value is not None and heritage_col in concept_data.columns:
-        concept_data = concept_data[
-            concept_data[heritage_col].astype(str) == str(heritage_value)
-        ].copy()
-
-    if concept_data.empty:
-        return 0.0, np.nan
-
-    if is_ordinal and ordinal > 0:
-        patient_occurrence_map: Dict[str, List[float]] = {}
-        for _, row in concept_data[[person_col, time_col]].iterrows():
-            person_norm = _normalize_person_id(row.get(person_col))
-            occurrences = get_unique_occurrences(row.get(time_col))
-            if not occurrences:
-                continue
-            valid_occurrences = []
-            for occ in occurrences:
-                occ_val = _safe_float(occ)
-                if not np.isnan(occ_val):
-                    valid_occurrences.append(occ_val)
-            if not valid_occurrences:
-                continue
-            patient_occurrence_map.setdefault(person_norm, []).extend(valid_occurrences)
-
-        ordinal_time_by_patient: Dict[str, float] = {}
-        for person_norm, occurrences in patient_occurrence_map.items():
-            unique_sorted = sorted(set(occurrences))
-            if len(unique_sorted) >= ordinal:
-                ordinal_time_by_patient[person_norm] = unique_sorted[ordinal - 1]
-
-        concept_patients = set(ordinal_time_by_patient.keys())
-        patients_in_cluster = concept_patients & cluster_patients
-        prevalence_pct = (len(patients_in_cluster) / total_cluster_patients) * 100
-        selected_times = [ordinal_time_by_patient[p] for p in patients_in_cluster if p in ordinal_time_by_patient]
-        median_days = float(np.median(selected_times)) if selected_times else np.nan
-        return prevalence_pct, median_days
-
-    concept_data["__first_time"] = concept_data[time_col].apply(_extract_first_time)
-    person_first_times = concept_data.groupby("__person_norm")["__first_time"].min()
-    concept_patients = set(person_first_times.index.tolist())
-    patients_in_cluster = concept_patients & cluster_patients
-    prevalence_pct = (len(patients_in_cluster) / total_cluster_patients) * 100
-    cluster_times = person_first_times[person_first_times.index.isin(patients_in_cluster)].dropna().tolist()
-    median_days = float(np.median(cluster_times)) if cluster_times else np.nan
-    return prevalence_pct, median_days
+    source = target_patients_df.rename(columns={concept_col: "CONCEPT_ID", person_col: "PERSON_ID", time_col: "TIME_TO_EVENT"})
+    if heritage_col and heritage_col != "HERITAGE":
+        source = source.rename(columns={heritage_col: "HERITAGE"})
+    source["COHORT_DEFINITION_ID"] = "target"
+    lookup = dict(concept)
+    if _is_ordinal_concept_row(concept) and concept.get("ORIGINAL_CONCEPT_ID") is not None:
+        lookup["CONCEPT_ID"] = concept["ORIGINAL_CONCEPT_ID"]
+    selected = patient_rows_for_concept(source, lookup)
+    selected = selected.loc[selected.PERSON_ID.map(_normalize_person_id).isin(cluster_patients)]
+    patient_count = selected.PERSON_ID.map(_normalize_person_id).nunique()
+    times = [time for recorded in selected.TIME_TO_EVENT for time in event_times(recorded)]
+    return patient_count / total_cluster_patients * 100, float(np.median(times)) if times else np.nan
 
 
 def register_composite_plot_callbacks(
@@ -309,8 +238,9 @@ def register_composite_plot_callbacks(
          Input("selected-study-store", "data"),
          Input("dashboard-data-store", "data"),
          Input("clustering-results-store", "data"),
-         Input("cluster-view-store", "data")],
-        [State("dashboard-table", "rowData"),
+         Input("cluster-view-store", "data"),
+         Input("composite-columns", "value")],
+        [State("dashboard-table-state", "data"),
          State("cluster-prevalence-slider", "value"),
          State("top-n-sd-filter", "value"),
          State("divergence-cluster-scope", "value"),
@@ -321,11 +251,12 @@ def register_composite_plot_callbacks(
         prevent_initial_call='initial_duplicate'  # Required when using allow_duplicate=True
     )
     def update_composite_plot(
-        _plots_trigger: Optional[float],
+        _plots_trigger: Optional[object],
         selected_study: Optional[str],
         dashboard_data_store: Optional[List[Dict]],
         clustering_results: Optional[Dict],
         selected_cluster: Optional[str],
+        selected_columns: Optional[List[str]],
         row_data: Optional[List[Dict]],
         cluster_prevalence_threshold: int,
         top_n_sd_filter: Optional[int],
@@ -349,6 +280,17 @@ def register_composite_plot_callbacks(
         Returns:
             Plotly figure
         """
+        selected_columns = set(selected_columns if selected_columns is not None else ["clusters"])
+        manual_selection = (isinstance(_plots_trigger, dict)
+                            and _plots_trigger.get("action") == "manual"
+                            and _plots_trigger.get("study") == selected_study)
+        if manual_selection:
+            top_n_sd_filter = 0
+            cluster_prevalence_threshold = 0
+        show_age = "age" in selected_columns
+        show_male = "male" in selected_columns
+        show_clusters = "clusters" in selected_columns
+
         # Check which input triggered this callback
         ctx = callback_context
         trigger_id = None
@@ -369,7 +311,30 @@ def register_composite_plot_callbacks(
         
         # Use current table rowData as the source of truth for active concepts.
         # Fall back to dashboard_data_store only when table data is not available yet.
-        data_to_use = row_data if row_data else dashboard_data_store
+        data_to_use = (dashboard_data_store if dashboard_store_triggered and dashboard_data_store
+                       else row_data if row_data else dashboard_data_store)
+        # A selection action publishes its rows with the trigger. The grid's
+        # persistent mirror can arrive one client callback later and must not
+        # make this render use the previous checkbox state.
+        if (not dashboard_store_triggered and isinstance(_plots_trigger, dict)
+                and _plots_trigger.get("study") == selected_study
+                and isinstance(_plots_trigger.get("rows"), list)):
+            data_to_use = _plots_trigger["rows"]
+        if not records_match_study(data_to_use, selected_study):
+            return create_empty_figure("Loading the selected comparison…"), get_default_container_style(), no_update
+        clustering_results = clustering_for_study(clustering_results, selected_study)
+
+        if data_to_use:
+            had_top_n = any("_top_n_base_show" in row for row in data_to_use)
+            if manual_selection:
+                data_to_use = [dict(row) for row in data_to_use]
+                for row in data_to_use:
+                    row.pop("_top_n_base_show", None)
+                    row.pop("_top_n_show", None)
+            else:
+                data_to_use = restore_top_n_candidates(data_to_use)
+            if had_top_n and not (top_n_sd_filter and top_n_sd_filter > 0):
+                updated_table_data = data_to_use
         
         if not data_to_use or not selected_study:
             # Transitional state during initial load/study switch:
@@ -381,7 +346,8 @@ def register_composite_plot_callbacks(
         if not active_concepts:
             # If this came from explicit filter/apply action, show empty-state message.
             # Otherwise keep existing figure during transitional updates.
-            if trigger_id == "plots-update-trigger-store":
+            if trigger_id in ("plots-update-trigger-store", "composite-columns",
+                              "dashboard-data-store", "selected-study-store"):
                 return create_empty_figure("No active concepts. Check concepts in the table to display them."), get_default_container_style(), (updated_table_data if updated_table_data is not None else no_update)
             return no_update, no_update, (updated_table_data if updated_table_data is not None else no_update)
 
@@ -411,6 +377,16 @@ def register_composite_plot_callbacks(
             # During load transitions, parquet may not yet be available in this worker.
             # Keep current plot instead of flashing an error/empty figure.
             return no_update, no_update, (updated_table_data if updated_table_data is not None else no_update)
+
+        # The sidebar chooses one complete study view. Render only that loaded
+        # occurrence scope, without a second timing control or intermediate state.
+        timing = "first" if normalize_occurrence(parquet_data.get("_occurrence_mode", "all")) == "first" else "all"
+        time_origin = read_time_origin(parquet_data)
+        time_origin_recorded = parquet_data.get("_time_origin_recorded", has_time_origin(parquet_data))
+        if timing == "first":
+            active_concepts = [row for row in active_concepts if not _is_ordinal_concept_row(row)]
+            if not active_concepts:
+                return create_empty_figure("No active concepts. Check concepts in the table to display them."), get_default_container_style(), no_update
         
         # Check data mode
         data_mode = parquet_data.get("_mode", "patient")
@@ -428,7 +404,16 @@ def register_composite_plot_callbacks(
         
         if data_mode == "summary":
             # SUMMARY MODE: Use pre-computed distributions
-            concept_summaries = parquet_data.get("concept_summaries", pd.DataFrame())
+            summary_key = "first_occurrence_summaries" if timing == "first" else "concept_summaries"
+            concept_summaries = parquet_data.get(summary_key, pd.DataFrame())
+            if timing == "first" and parquet_data.get("_occurrence_mode", "all") == "all":
+                concept_summaries = occurrence_columns(concept_summaries, "all")
+            if parquet_data.get("_occurrence_mode") == "first":
+                concept_summaries.attrs["occurrence_mode"] = "first"
+            if timing == "first" and concept_summaries.empty:
+                message = ("First-occurrence timing is unavailable in this saved summary. "
+                           "Recreate the summary or choose All occurrences.")
+                return create_empty_figure(message), get_default_container_style(), no_update
             ordinal_summaries = parquet_data.get("ordinal_summaries", pd.DataFrame())
             
             if concept_summaries.empty:
@@ -477,9 +462,13 @@ def register_composite_plot_callbacks(
             # Apply cluster prevalence filter when a specific cluster is selected
             # This filter is applied BEFORE the top N SD filter
             if show_cluster_overlay and clustering_summary_matrix is not None and cluster_prevalence_threshold and cluster_prevalence_threshold > 0:
-                cluster_prevalence_lookup = build_cluster_prevalence_lookup(clustering_summary_matrix, selected_cluster)
+                cluster_prevalence_lookup, _, _ = _build_summary_cluster_overlay_data(
+                    clustering_summary_matrix=clustering_summary_matrix, selected_cluster=selected_cluster,
+                    concept_summaries=parquet_data.get("concept_summaries", pd.DataFrame()),
+                    ordinal_summaries=ordinal_summaries,
+                )
                 original_count = len(active_concepts)
-                active_concepts = filter_concepts_by_cluster_prevalence(active_concepts, cluster_prevalence_lookup, cluster_prevalence_threshold)
+                active_concepts = filter_by_cluster_prevalence(active_concepts, cluster_prevalence_lookup, cluster_prevalence_threshold)
                 logger.info(f"  Cluster prevalence filter: {original_count} -> {len(active_concepts)} concepts (threshold: {cluster_prevalence_threshold}%)")
                 
                 if not active_concepts:
@@ -489,38 +478,19 @@ def register_composite_plot_callbacks(
             # This ensures the top N selection is based on the concepts that passed all previous filters
             # Works for both "all" and specific cluster views
             if top_n_sd_filter and top_n_sd_filter > 0:
-                if clustering_summary_matrix is None:
-                    logger.warning(f"Top N SD filter is set to {top_n_sd_filter} but clustering_summary_matrix is not available. Filter will not be applied.")
-                else:
-                    # active_concepts at this point contains all concepts that passed:
-                    # - Target prevalence filter
-                    # - Ratio filter  
-                    # - Heritage filter
-                    # - Cluster prevalence filter (if a specific cluster is selected)
-                    original_count = len(active_concepts)
-                    active_concepts = filter_top_n_concepts_by_sd(
-                        active_concepts,
-                        clustering_summary_matrix,
-                        top_n_sd_filter,
-                        selected_clusters=sd_cluster_scope,
-                    )
-                    # When top N SD filter is applied, automatically disable all ordinals
-                    ordinal_count = sum(1 for c in active_concepts if c.get("IS_ORDINAL", False))
-                    active_concepts = [c for c in active_concepts if not c.get("IS_ORDINAL", False)]
-                    scope_text = ",".join(sd_cluster_scope) if sd_cluster_scope else "all"
-                    logger.info(
-                        f"  Top N SD filter (LAST): {original_count} -> {len(active_concepts)} concepts "
-                        f"(top {top_n_sd_filter} by SD, scope={scope_text}, removed {ordinal_count} ordinals)"
-                    )
-                    
-                    if not active_concepts:
-                        return create_empty_figure(f"No concepts found after filtering to top {top_n_sd_filter} by SD across clusters."), get_default_container_style(), no_update
-                    
-                    passed_concept_ids = _build_passed_concept_ids(active_concepts)
-                    updated_table_data = _apply_passed_concept_filter_to_table(
-                        data_to_use, passed_concept_ids
-                    )
-            
+                active_concepts = filter_top_n_concepts_by_sd(
+                    active_concepts, clustering_summary_matrix, top_n_sd_filter,
+                    selected_clusters=sd_cluster_scope, reference_concepts=dashboard_data,
+                )
+                updated_table_data = _apply_passed_concept_filter_to_table(
+                    data_to_use, _build_passed_concept_ids(active_concepts)
+                )
+                if not active_concepts:
+                    return create_empty_figure(
+                        "Top N by SD needs known prevalences for at least two clusters. "
+                        "No eligible concepts are available for this scope."
+                    ), get_default_container_style(), updated_table_data
+
             # Check if any concepts remain after all filters are applied
             # This handles the case where filters result in 0 active concepts
             if not active_concepts:
@@ -531,14 +501,16 @@ def register_composite_plot_callbacks(
             # Note: Don't use cache when top_n_sd_filter is applied, as table needs updating
             if not (top_n_sd_filter and top_n_sd_filter > 0):
                 # Create deterministic cache key from final active concepts, cluster selection, and threshold
-                active_concept_ids = sorted([str(row.get("_concept_id") or row.get("CONCEPT_ID", "")) for row in active_concepts])
+                active_concept_ids = [str((concept_row_key(row), row.get("CONCEPT_NAME", ""))) for row in active_concepts]
                 cache_key_parts = [
                     selected_study,
+                    str(parquet_data.get("_source_signature", "")),
                     ",".join(active_concept_ids),
                     str(k_value),  # Include selected cluster count (k) for summary mode
                     str(selected_cluster or "all"),
                     str(cluster_prevalence_threshold),
-                    str(data_mode),
+                    str(data_mode), timing, str((show_age, show_male, show_clusters)),
+                    str((time_origin, time_origin_recorded)),
                     str(top_n_sd_filter or 0)  # Include top_n_sd_filter in cache key
                 ]
                 cache_key = hashlib.md5("|".join(cache_key_parts).encode()).hexdigest()
@@ -557,7 +529,8 @@ def register_composite_plot_callbacks(
                     ordinal_summaries=ordinal_summaries,
                     mapping_data=mapping_data,
                     selected_cluster=selected_cluster,  # Pass the actual selected_cluster (can be "all" or specific cluster)
-                    clustering_summary_matrix=clustering_summary_matrix
+                    clustering_summary_matrix=clustering_summary_matrix,
+                    timing=timing,
                 )
             except Exception as e:
                 logger.error(f"Error creating summary plot: {e}", exc_info=True)
@@ -600,46 +573,13 @@ def register_composite_plot_callbacks(
             
             # Apply cluster prevalence filter for patient mode when a specific cluster is selected
             if show_cluster_overlay and cluster_patient_ids and cluster_prevalence_threshold and cluster_prevalence_threshold > 0:
-                # Get patient counts per concept in the cluster
-                cluster_prevalence_lookup = {}
-                
-                # Check what column identifies patients in data_patients
-                patient_col = None
-                for col in ["SUBJECT_ID", "patient_id", "PATIENT_ID", "person_id", "PERSON_ID"]:
-                    if col in data_patients.columns:
-                        patient_col = col
-                        break
-                
-                if patient_col:
-                    # Calculate prevalence for each concept
-                    cluster_patients_in_data = data_patients[data_patients[patient_col].isin(cluster_patient_ids)]
-                    
-                    # Get concept column
-                    concept_col = None
-                    for col in ["CONCEPT_ID", "concept_id"]:
-                        if col in data_patients.columns:
-                            concept_col = col
-                            break
-                    
-                    if concept_col and not cluster_patients_in_data.empty:
-                        # Get unique patients count in cluster
-                        unique_cluster_patients = cluster_patients_in_data[patient_col].nunique()
-                        if unique_cluster_patients > 0:
-                            # Count unique patients per concept in cluster
-                            concept_patient_counts = cluster_patients_in_data.groupby(concept_col)[patient_col].nunique()
-                            for concept_id, patient_count in concept_patient_counts.items():
-                                norm_id = _normalize_concept_id(concept_id)
-                                prevalence_pct = (patient_count / unique_cluster_patients) * 100
-                                cluster_prevalence_lookup[norm_id] = prevalence_pct
-                
-                # Also store string versions for robust lookup
-                for concept_id in list(cluster_prevalence_lookup.keys()):
-                    if isinstance(concept_id, str):
-                        cluster_prevalence_lookup[str(concept_id)] = cluster_prevalence_lookup[concept_id]
-                
-                # Filter active_concepts using helper function
+                cluster_prevalence_lookup = _build_patient_cluster_prevalence_data(
+                    clustering_results=clustering_results, data_patients=data_patients,
+                    dashboard_data=dashboard_data, active_concepts=active_concepts,
+                    selected_cluster=selected_cluster,
+                )
                 original_count = len(active_concepts)
-                active_concepts = filter_concepts_by_cluster_prevalence(active_concepts, cluster_prevalence_lookup, cluster_prevalence_threshold)
+                active_concepts = filter_by_cluster_prevalence(active_concepts, cluster_prevalence_lookup, cluster_prevalence_threshold)
                 logger.info(f"  Patient mode cluster prevalence filter: {original_count} -> {len(active_concepts)} concepts (threshold: {cluster_prevalence_threshold}%)")
                 
                 if not active_concepts:
@@ -647,45 +587,25 @@ def register_composite_plot_callbacks(
             
             # Apply top N SD filter LAST for patient mode - after all other filters
             # This ensures the top N selection is based on the concepts that passed all previous filters
-            if top_n_sd_filter and top_n_sd_filter > 0 and clustering_results:
-                # Build summary matrix from patient data for SD calculation
-                if "summary_matrix" in clustering_results and clustering_results["summary_matrix"]:
-                    # Convert list of dicts to DataFrame if needed
-                    if isinstance(clustering_results["summary_matrix"], list):
-                        clustering_summary_matrix_patient = pd.DataFrame(clustering_results["summary_matrix"])
-                    else:
-                        clustering_summary_matrix_patient = clustering_results["summary_matrix"]
-                    
-                    if not clustering_summary_matrix_patient.empty:
-                        # active_concepts at this point contains all concepts that passed:
-                        # - Target prevalence filter
-                        # - Ratio filter  
-                        # - Heritage filter
-                        # - Cluster prevalence filter (if a specific cluster is selected)
-                        original_count = len(active_concepts)
-                        active_concepts = filter_top_n_concepts_by_sd(
-                            active_concepts,
-                            clustering_summary_matrix_patient,
-                            top_n_sd_filter,
-                            selected_clusters=sd_cluster_scope,
-                        )
-                        # When top N SD filter is applied, automatically disable all ordinals
-                        ordinal_count = sum(1 for c in active_concepts if c.get("IS_ORDINAL", False))
-                        active_concepts = [c for c in active_concepts if not c.get("IS_ORDINAL", False)]
-                        scope_text = ",".join(sd_cluster_scope) if sd_cluster_scope else "all"
-                        logger.info(
-                            f"  Patient mode top N SD filter (LAST): {original_count} -> {len(active_concepts)} concepts "
-                            f"(top {top_n_sd_filter} by SD, scope={scope_text}, removed {ordinal_count} ordinals)"
-                        )
-                        
-                        if not active_concepts:
-                            return create_empty_figure(f"No concepts found after filtering to top {top_n_sd_filter} by SD across clusters."), get_default_container_style(), no_update
-                        
-                        passed_concept_ids = _build_passed_concept_ids(active_concepts)
-                        updated_table_data = _apply_passed_concept_filter_to_table(
-                            data_to_use, passed_concept_ids
-                        )
-            
+            if top_n_sd_filter and top_n_sd_filter > 0:
+                matrix = (clustering_results or {}).get("summary_matrix")
+                if isinstance(matrix, list):
+                    matrix = pd.DataFrame(matrix)
+                if not isinstance(matrix, pd.DataFrame):
+                    matrix = None
+                active_concepts = filter_top_n_concepts_by_sd(
+                    active_concepts, matrix, top_n_sd_filter,
+                    selected_clusters=sd_cluster_scope, reference_concepts=dashboard_data,
+                )
+                updated_table_data = _apply_passed_concept_filter_to_table(
+                    data_to_use, _build_passed_concept_ids(active_concepts)
+                )
+                if not active_concepts:
+                    return create_empty_figure(
+                        "Top N by SD needs known prevalences for at least two clusters. "
+                        "No eligible concepts are available for this scope."
+                    ), get_default_container_style(), updated_table_data
+
             # Check if any concepts remain after all filters are applied (PATIENT MODE)
             # This handles the case where filters result in 0 active concepts
             if not active_concepts:
@@ -696,7 +616,8 @@ def register_composite_plot_callbacks(
                 active_concepts, data_patients, dashboard_data,
                 cluster_patient_ids=cluster_patient_ids,
                 show_all_background=show_cluster_overlay,
-                mapping_data=mapping_data
+                mapping_data=mapping_data,
+                timing=timing,
             )
         
         # Set flag for patient data availability
@@ -725,7 +646,7 @@ def register_composite_plot_callbacks(
             ) = _build_summary_cluster_overlay_data(
                 clustering_summary_matrix=clustering_summary_matrix,
                 selected_cluster=selected_cluster,
-                concept_summaries=concept_summaries,
+                concept_summaries=parquet_data.get("concept_summaries", pd.DataFrame()),
                 ordinal_summaries=ordinal_summaries,
             )
 
@@ -760,25 +681,9 @@ def register_composite_plot_callbacks(
                 ordinal_summaries,
             )
         
-        time_x_min = None
-        time_x_max = None
-        all_ci_lows = []
-        all_ci_highs = []
-        for items in heritage_groups_order.values():
-            for item in items:
-                ci_low = item.get("q1") if item.get("q1") is not None else item.get("min")
-                ci_high = item.get("q3") if item.get("q3") is not None else item.get("max")
-                if ci_low is not None and not (isinstance(ci_low, float) and pd.isna(ci_low)):
-                    all_ci_lows.append(ci_low)
-                if ci_high is not None and not (isinstance(ci_high, float) and pd.isna(ci_high)):
-                    all_ci_highs.append(ci_high)
-        
-        if all_ci_lows and all_ci_highs:
-            time_x_min = min(all_ci_lows)
-            time_x_max = max(all_ci_highs)
-        
-        # 2. Prevalence/Enrichment (Column 2) - calculate from prevalence plot or use 0-1
-        # Prevalence is always 0-100%, so we can use 0 to 1 (or 0 to max prevalence if we want to be more precise)
+        # The timing panel already uses one range across all heritage groups.
+        time_x_min, time_x_max = fig_composite.layout.xaxis.range or (None, None)
+
         prevalence_x_min = 0.0
         prevalence_x_max = 1.0  # 100% = 1.0
         
@@ -833,21 +738,12 @@ def register_composite_plot_callbacks(
             if all_individual_ages:
                 overall_avg_age = np.mean(all_individual_ages)
             
-            # For x-axis range, use mean ages only (not CIs)
-            # CIs are for error bars, not axis limits
-            all_mean_ages = [stats["mean_age"] for stats in age_stats.values()]
-            age_x_min, age_x_max = _compute_age_axis_range(all_mean_ages)
         elif age_stats and data_mode == "summary":
             # SUMMARY MODE: Read overall_avg_age from metadata
             metadata = parquet_data.get("_metadata", {})
             demographics = metadata.get("demographics", {})
             overall_avg_age = demographics.get("age_mean")
             
-            # Calculate x-axis range from mean ages only (not CIs)
-            # CIs are for error bars, not axis limits
-            # Age means span a natural range; CIs from small samples can be extreme
-            all_mean_ages = [stats["mean_age"] for stats in age_stats.values()]
-            age_x_min, age_x_max = _compute_age_axis_range(all_mean_ages)
         
         cluster_age_stats = {}
         if show_cluster_overlay and cluster_patient_ids:
@@ -874,29 +770,8 @@ def register_composite_plot_callbacks(
             show_cluster_overlay=show_cluster_overlay,
             show_error_bars=True  # Always show error bars (same as patient mode)
         )
-        
-        displayed_keys = set()
-        for heritage, items in heritage_groups_order.items():
-            for item in items:
-                cid = item.get("concept_id") or item.get("_concept_id") or item.get("CONCEPT_ID")
-                ordinal = item.get("ordinal") or item.get("ORDINAL") or 0
-                original_cid = item.get("original_concept_id") or item.get("ORIGINAL_CONCEPT_ID")
-                is_ordinal = item.get("is_ordinal") or item.get("IS_ORDINAL") or False
-                lookup_cid = original_cid if is_ordinal and original_cid else cid
-                if lookup_cid is not None:
-                    try:
-                        displayed_keys.add((heritage, int(float(str(lookup_cid).replace(".0", ""))), ordinal))
-                    except (ValueError, TypeError):
-                        displayed_keys.add((heritage, str(lookup_cid).replace(".0", ""), ordinal))
-        
-        if effective_cluster_age_stats:
-            filtered_cluster_age_stats = {k: v for k, v in effective_cluster_age_stats.items() if k in displayed_keys}
-            if filtered_cluster_age_stats:
-                age_x_min, age_x_max = extend_range_with_stats(
-                    age_x_min, age_x_max, filtered_cluster_age_stats,
-                    mean_key="mean_age", ci_low_key="ci_low", ci_high_key="ci_high",
-                    padding_ratio=0.0, default_padding=0.0
-                )
+        if fig_age.layout.xaxis.range:
+            age_x_min, age_x_max = fig_age.layout.xaxis.range
         
         # Calculate male proportion statistics
         if has_patient_data:
@@ -904,29 +779,8 @@ def register_composite_plot_callbacks(
                 active_concepts, data_patients, data_initial, data_person, heritage_groups_order
             )
         else:
-            # In summary mode, extract male proportion from age_stats (which now includes male_proportion)
-            male_prop_stats = {}
-            for key, stats in age_stats.items():
-                male_prop = stats.get("male_proportion")
-                if male_prop is not None and not pd.isna(male_prop):
-                    n = stats.get("n", 0)
-                    # Calculate binomial CI
-                    if n > 1:
-                        se = np.sqrt(male_prop * (1 - male_prop) / n)
-                        z_critical = 1.96
-                        ci_low = max(0, male_prop - z_critical * se)
-                        ci_high = min(1, male_prop + z_critical * se)
-                    else:
-                        ci_low = male_prop
-                        ci_high = male_prop
-                    
-                    male_prop_stats[key] = {
-                        "mean_male_prop": male_prop,
-                        "ci_low": ci_low,
-                        "ci_high": ci_high,
-                        "n": n
-                    }
-        
+            male_prop_stats = summary_male_prop_stats(concept_summaries, ordinal_summaries)
+
         # Calculate overall average male proportion from all unique people in the target cohort
         overall_avg_male_prop = None
         male_prop_x_min = 0.0
@@ -953,39 +807,12 @@ def register_composite_plot_callbacks(
             if all_male_indicators:
                 overall_avg_male_prop = np.mean(all_male_indicators)
             
-            # For x-axis range, use mean proportions and CIs from stats
-            all_mean_props = []
-            all_ci_lows = []
-            all_ci_highs = []
-            
-            for stats in male_prop_stats.values():
-                all_mean_props.append(stats["mean_male_prop"])
-                all_ci_lows.append(stats["ci_low"])
-                all_ci_highs.append(stats["ci_high"])
-            
-            male_prop_x_min, male_prop_x_max = _compute_male_prop_axis_range(
-                all_mean_props, all_ci_lows, all_ci_highs
-            )
         elif male_prop_stats and data_mode == "summary":
             # SUMMARY MODE: Read overall_avg_male_prop from metadata
             metadata = parquet_data.get("_metadata", {})
             demographics = metadata.get("demographics", {})
             overall_avg_male_prop = demographics.get("male_proportion")
             
-            # Calculate x-axis range from male_prop_stats
-            all_mean_props = []
-            all_ci_lows = []
-            all_ci_highs = []
-            
-            for stats in male_prop_stats.values():
-                all_mean_props.append(stats["mean_male_prop"])
-                all_ci_lows.append(stats["ci_low"])
-                all_ci_highs.append(stats["ci_high"])
-            
-            male_prop_x_min, male_prop_x_max = _compute_male_prop_axis_range(
-                all_mean_props, all_ci_lows, all_ci_highs
-            )
-        
         cluster_male_prop_stats = {}
         if show_cluster_overlay and cluster_patient_ids:
             cluster_male_prop_stats = _build_patient_cluster_male_prop_stats(
@@ -1010,20 +837,9 @@ def register_composite_plot_callbacks(
             show_cluster_overlay=show_cluster_overlay,
             show_error_bars=True  # Always show error bars (same as patient mode)
         )
-        
-        if effective_cluster_male_prop_stats:
-            filtered_cluster_male_prop_stats = {k: v for k, v in effective_cluster_male_prop_stats.items() if k in displayed_keys}
-            if filtered_cluster_male_prop_stats:
-                male_prop_x_min, male_prop_x_max = extend_range_with_stats(
-                    male_prop_x_min, male_prop_x_max, filtered_cluster_male_prop_stats,
-                    mean_key="mean_male_prop", ci_low_key="ci_low", ci_high_key="ci_high",
-                    padding_ratio=0.0, default_padding=0.0
-                )
-            if male_prop_x_min is not None:
-                male_prop_x_min = max(0, male_prop_x_min)
-            if male_prop_x_max is not None:
-                male_prop_x_max = min(1, male_prop_x_max)
-        
+        if fig_male_prop.layout.xaxis.range:
+            male_prop_x_min, male_prop_x_max = fig_male_prop.layout.xaxis.range
+
         # Calculate row heights based on concepts per heritage (30px per concept)
         concepts_per_heritage = {}
         for heritage, items in heritage_groups_order.items():
@@ -1096,7 +912,9 @@ def register_composite_plot_callbacks(
                 or 0
             )
             summary_matrix_data = effective_clustering_results.get('summary_matrix', [])
-            if not optimal_k and isinstance(summary_matrix_data, list) and summary_matrix_data:
+            has_summary = (not summary_matrix_data.empty if isinstance(summary_matrix_data, pd.DataFrame)
+                           else bool(summary_matrix_data))
+            if not optimal_k and has_summary:
                 try:
                     summary_df_tmp = pd.DataFrame(summary_matrix_data)
                     cluster_col = "cluster" if "cluster" in summary_df_tmp.columns else ("CLUSTER" if "CLUSTER" in summary_df_tmp.columns else None)
@@ -1104,174 +922,33 @@ def register_composite_plot_callbacks(
                         optimal_k = int(summary_df_tmp[cluster_col].nunique())
                 except Exception:
                     optimal_k = 0
-            if optimal_k > 0 and bool(summary_matrix_data):
+            if optimal_k > 0 and has_summary:
                 cluster_data_available = True
         
-        # Create combined figure with 4 base columns + cluster columns if available
-        # Base columns: Event occurrences, Prevalence/Enrichment, Age, Male %
-        base_cols = 4
-        num_cols = base_cols + (optimal_k if cluster_data_available else 0)
-        
-        # Calculate column widths dynamically
-        if cluster_data_available:
-            # Shrink base columns to make more room for cluster columns
-            # Base: 0.30, 0.12, 0.12, 0.12 = 0.66, leaving 0.34 for clusters
-            cluster_width = 0.34 / optimal_k if optimal_k > 0 else 0.15
-            column_widths = [0.30, 0.12, 0.12, 0.12] + [cluster_width] * optimal_k
-        else:
-            column_widths = [0.4, 0.2, 0.2, 0.2]  # Original 4 columns
-        
-        fig_combined = make_subplots(
-            rows=num_rows,
-            cols=num_cols,
-            column_widths=column_widths,
-            row_heights=row_heights,
-            shared_yaxes=True,
-            horizontal_spacing=HORIZONTAL_SPACING,
-            vertical_spacing=VERTICAL_SPACING,
-            subplot_titles=([None] * (num_rows * num_cols))
-        )
-        
-        # Copy traces from composite plot to column 1
-        for trace in fig_composite.data:
-            row_num = _get_trace_row(trace, 1)
-            fig_combined.add_trace(trace, row=row_num, col=1)
-        
-        # Copy traces from prevalence plot to column 2
-        for trace in fig_prevalence.data:
-            row_num = _get_trace_row(trace, 1)
-            fig_combined.add_trace(trace, row=row_num, col=2)
-        
-        # Copy traces from age plot to column 3
-        for trace in fig_age.data:
-            row_num = _get_trace_row(trace, 1)
-            fig_combined.add_trace(trace, row=row_num, col=3)
-        
-        # Copy traces from male proportion plot to column 4
-        for trace in fig_male_prop.data:
-            row_num = _get_trace_row(trace, 1)
-            fig_combined.add_trace(trace, row=row_num, col=4)
-        
-        # Add cluster columns if clustering data is available
-        if cluster_data_available and effective_clustering_results:
-            _add_cluster_columns_to_figure(
-                fig_combined,
-                clustering_results=effective_clustering_results,
-                heritage_groups_order=heritage_groups_order,
-                heritages_with_data=heritages_with_data,
-                base_cols=base_cols,
-                optimal_k=optimal_k,
-                dashboard_data=dashboard_data,
-                data_patients=data_patients,
-            )
-        
-        # Calculate proper height for combined figure using constants from config
-        # Recalculate concepts_per_heritage to ensure it reflects actual filtered items
-        # This is needed because heritage_groups_order might have been filtered
-        concepts_per_heritage_actual = {}
-        for h in heritages_with_data:
-            concepts_per_heritage_actual[h] = len(heritage_groups_order.get(h, []))
-        
-        total_concepts_combined = sum(concepts_per_heritage_actual[h] for h in heritages_with_data)
-        plot_area_combined = max(MIN_PLOT_AREA_COMBINED, total_concepts_combined * PIXELS_PER_CONCEPT_COMBINED)
-        heritage_gaps_combined = (num_rows - 1) * SMALL_GAP_COMBINED if num_rows > 1 else 0
-        # Height includes data rows + gaps + margins
-        combined_height = TOP_MARGIN_COMBINED + plot_area_combined + heritage_gaps_combined + BOTTOM_MARGIN_COMBINED
-        
-        # Update layout from composite plot - fixed margins
-        fig_combined.update_layout(
-            title="",  # No main title
-            height=combined_height,
-            showlegend=show_cluster_overlay,  # Show legend when cluster is selected
-            legend=dict(
-                orientation="h",
-                yanchor="bottom",
-                y=1.02,
-                xanchor="left",
-                x=0,
-                font=dict(size=10)
-            ) if show_cluster_overlay else {},
-            plot_bgcolor="white",
-            paper_bgcolor="white",
-            margin=dict(l=200, r=50, t=TOP_MARGIN_COMBINED, b=BOTTOM_MARGIN_COMBINED),  # Fixed margins
-            dragmode=False,
-            hovermode="closest",  # Use closest point hover
-            hoverlabel=dict(
-                bgcolor='white',
-                bordercolor='#ccc',
-                font=dict(color='black', size=12),
-                align='left'
-            )
-        )
-        
-        _add_combined_column_titles(
-            fig_combined,
-            column_widths,
-            cluster_data_available=cluster_data_available,
-            optimal_k=optimal_k,
+        fig_combined = assemble_composite(
+            fig_composite, fig_prevalence, heritage_groups_order,
+            dashboard_data=dashboard_data, data_patients=data_patients,
             clustering_results=effective_clustering_results,
+            show_clusters=show_clusters and cluster_data_available,
+            age=fig_age if show_age else None, male=fig_male_prop if show_male else None,
+            age_range=[age_x_min, age_x_max], male_range=[male_prop_x_min, male_prop_x_max],
+            overall_age=overall_avg_age, overall_male=overall_avg_male_prop,
+            time_range=[time_x_min, time_x_max],
+            prevalence_range=[prevalence_x_min, prevalence_x_max],
+            show_cluster_overlay=show_cluster_overlay, timing=timing,
         )
-        _add_base_column_backgrounds(
-            fig_combined, base_cols=base_cols, column_widths=column_widths
-        )
-        _update_combined_x_axes(
-            fig_combined,
-            num_rows=num_rows,
-            time_x_min=time_x_min,
-            time_x_max=time_x_max,
-            prevalence_x_min=prevalence_x_min,
-            prevalence_x_max=prevalence_x_max,
-            age_x_min=age_x_min,
-            age_x_max=age_x_max,
-            male_prop_x_min=male_prop_x_min,
-            male_prop_x_max=male_prop_x_max,
-            cluster_data_available=cluster_data_available,
-            optimal_k=optimal_k,
-            base_cols=base_cols,
-        )
-        _add_overall_male_reference_lines(
-            fig_combined,
-            overall_avg_male_prop=overall_avg_male_prop,
-            heritages_with_data=heritages_with_data,
-            heritage_groups_order=heritage_groups_order,
-        )
-        _update_combined_y_axes(
-            fig_combined,
-            fig_composite,
-            num_rows=num_rows,
-            cluster_data_available=cluster_data_available,
-            optimal_k=optimal_k,
-            base_cols=base_cols,
-        )
-        _add_overall_age_reference_lines(
-            fig_combined,
-            overall_avg_age=overall_avg_age,
-            heritages_with_data=heritages_with_data,
-            heritage_groups_order=heritage_groups_order,
-        )
-        
-        # Calculate container height based on plot height plus UI chrome
-        # (heading, controls, legend, and loading wrapper), to prevent overlap
-        # with the dashboard table on smaller screens.
-        plot_height = fig_combined.layout.height if hasattr(fig_combined.layout, 'height') and fig_combined.layout.height else 400
-        container_chrome_height = 320
-        container_min_height = int(plot_height) + container_chrome_height
-        
-        # Set explicit height but allow width to adapt
-        fig_combined.update_layout(
-            autosize=True,
-            height=plot_height
-        )
-        
-        # Container style: allow natural growth and enforce a protective minimum.
-        # The clientside callback re-evaluates minHeight on tab switches/resizes.
-        container_style = {
-            "width": "100%",
-            "marginBottom": "60px",
-            "overflow": "visible",
-            "height": "auto",
-            "minHeight": f"{container_min_height}px",
-        }
+
+        apply_occurrence_labels(fig_combined, parquet_data.get("_occurrence_mode", "all"))
+        apply_time_origin_labels(fig_combined, time_origin, recorded=time_origin_recorded)
+        annotate_comparison(fig_combined, {"study": parquet_data.get("_base_study"),
+                            "comparison": parquet_data.get("_comparison"),
+                            "revision": parquet_data.get("_comparison_revision"),
+                            "occurrence_mode": parquet_data.get("_occurrence_mode")})
+
+        # Plot height and optional-column width come from the shared assembler.
+        # The client controller sizes only the inner graph; controls and legend
+        # contribute their natural height rather than a fixed allowance.
+        container_style = get_default_container_style()
         
         # Store in cache (LRU eviction) - cache the complete combined figure
         # Cache key was generated earlier (before plot creation) for summary mode
@@ -1291,7 +968,7 @@ def register_composite_plot_callbacks(
         Output("dashboard-export-download", "data"),
         Input("download-dashboard-tsv-btn", "n_clicks"),
         [
-            State("dashboard-table", "rowData"),
+            State("dashboard-table-state", "data"),
             State("dashboard-data-store", "data"),
             State("selected-study-store", "data"),
             State("clustering-results-store", "data"),
@@ -1313,6 +990,9 @@ def register_composite_plot_callbacks(
             return no_update
 
         data_to_use = row_data if row_data else dashboard_data_store
+        if not records_match_study(data_to_use, selected_study):
+            return no_update
+        clustering_results = clustering_for_study(clustering_results, selected_study)
         if not data_to_use:
             return no_update
 
@@ -1343,25 +1023,7 @@ def register_composite_plot_callbacks(
                 concept_summaries,
                 ordinal_summaries,
             )
-            for key, stats in age_stats.items():
-                male_prop = _safe_float(stats.get("male_proportion"))
-                if np.isnan(male_prop):
-                    continue
-                n = _safe_float(stats.get("n"))
-                if np.isnan(n) or n <= 1:
-                    ci_low = male_prop
-                    ci_high = male_prop
-                else:
-                    se = np.sqrt(male_prop * (1 - male_prop) / n)
-                    margin = 1.96 * se
-                    ci_low = max(0, male_prop - margin)
-                    ci_high = min(1, male_prop + margin)
-                male_prop_stats[key] = {
-                    "mean_male_prop": male_prop,
-                    "ci_low": ci_low,
-                    "ci_high": ci_high,
-                    "n": n,
-                }
+            male_prop_stats = summary_male_prop_stats(concept_summaries, ordinal_summaries)
         else:
             data_patients = parquet_data.get("data_patients", pd.DataFrame())
             data_initial = parquet_data.get("data_initial", pd.DataFrame())
@@ -1419,10 +1081,7 @@ def register_composite_plot_callbacks(
                 lambda cid: str(_normalize_concept_id(cid))
             )
             summary_matrix["__cluster_norm"] = summary_matrix[summary_cluster_col].apply(_normalize_cluster_label)
-            if summary_ordinal_col:
-                summary_matrix["__ordinal_num"] = pd.to_numeric(
-                    summary_matrix[summary_ordinal_col], errors="coerce"
-                ).fillna(0).astype(int)
+            summary_matrix["__ordinal_num"] = [row_occurrence(row) or 0 for row in summary_matrix.to_dict("records")]
 
         cluster_labels: List[str] = []
         if not summary_matrix.empty and "__cluster_norm" in summary_matrix.columns:
@@ -1522,8 +1181,8 @@ def register_composite_plot_callbacks(
             heritage = concept.get("HERITAGE") or concept.get("heritage") or ""
             ordinal_number = _extract_ordinal_number(concept)
 
-            age_entry = _resolve_concept_stat_entry(age_stats, concept)
-            male_entry = _resolve_concept_stat_entry(male_prop_stats, concept)
+            age_entry = age_stat_entry(age_stats, concept) or {}
+            male_entry = male_stat_entry(male_prop_stats, concept) or {}
 
             target_prev_pct = _safe_float(concept.get("TARGET_SUBJECT_PREVALENCE_PCT"))
             if np.isnan(target_prev_pct):
@@ -1547,8 +1206,9 @@ def register_composite_plot_callbacks(
                 "Concept Name": concept_name,
                 "Concept ID": concept_id,
                 "Domain": heritage,
-                "Ordinal Index": ordinal_number if ordinal_number > 0 else "",
-                "Median Time to First Occurrence (Days)": _safe_float(concept.get("MEDIAN_FIRST_OCCURRENCE")),
+                "Level": concept.get("ABSTRACTION_LEVEL"),
+                "OCCURRENCE": row_occurrence(concept),
+                "Median occurrence time (days)": _safe_float(concept.get("MEDIAN_TIME_TO_EVENT")),
                 "Target Prevalence (%)": target_prev_pct,
                 "Enrichment Ratio (Target vs Control)": enrichment_ratio,
                 "Mean Age (Years)": mean_age,
@@ -1590,19 +1250,11 @@ def register_composite_plot_callbacks(
                         & (summary_matrix["__concept_norm"].isin(concept_candidates))
                     ]
 
-                    if is_ordinal and ordinal_number > 0 and "__ordinal_num" in summary_matrix.columns:
-                        ordinal_subset = concept_subset[concept_subset["__ordinal_num"] == ordinal_number]
-                        if not ordinal_subset.empty:
-                            concept_subset = ordinal_subset
-
-                    if concept_subset.empty and is_ordinal and original_concept_id is not None:
-                        parent_norm = str(_normalize_concept_id(original_concept_id))
-                        parent_subset = summary_matrix[
-                            (summary_matrix["__cluster_norm"] == cluster_label)
-                            & (summary_matrix["__concept_norm"] == parent_norm)
-                        ]
-                        if not parent_subset.empty:
-                            concept_subset = parent_subset
+                    concept_subset = concept_subset.loc[concept_subset["__ordinal_num"] == (row_occurrence(concept) or 0)]
+                    if "HERITAGE" in concept_subset and heritage:
+                        concept_subset = concept_subset.loc[concept_subset.HERITAGE.astype(str) == str(heritage)]
+                    if "ABSTRACTION_LEVEL" in concept_subset and "ABSTRACTION_LEVEL" in concept:
+                        concept_subset = concept_subset.loc[concept_subset.ABSTRACTION_LEVEL == concept["ABSTRACTION_LEVEL"]]
 
                     if not concept_subset.empty:
                         selected_row = concept_subset.iloc[0]
@@ -1636,7 +1288,7 @@ def register_composite_plot_callbacks(
                         median_days = patient_median
 
                 row[f"Cluster {cluster_label} Prevalence (%)"] = prevalence_pct
-                row[f"Cluster {cluster_label} Median Time to First Occurrence (Days)"] = median_days
+                row[f"Cluster {cluster_label} Median occurrence time (days)"] = median_days
 
             export_rows.append(row)
 
@@ -1644,8 +1296,11 @@ def register_composite_plot_callbacks(
             return no_update
 
         export_df = pd.DataFrame(export_rows)
+        time_origin = read_time_origin(parquet_data)
+        if time_origin or parquet_data.get("_time_origin_recorded", has_time_origin(parquet_data)):
+            export_df["Time origin (days from original index)"] = time_origin
         fixed_precision = {
-            "Median Time to First Occurrence (Days)": 1,
+            "Median occurrence time (days)": 1,
             "Target Prevalence (%)": 2,
             "Enrichment Ratio (Target vs Control)": 3,
             "Mean Age (Years)": 2,
@@ -1664,8 +1319,12 @@ def register_composite_plot_callbacks(
             if column_name.startswith("Cluster ") and column_name.endswith("Occurrence (Days)"):
                 export_df[column_name] = pd.to_numeric(export_df[column_name], errors="coerce").round(1)
 
+        export_study = str(selected_study)
+        if parquet_data.get("_draft_alias"):
+            _base, separator, suffix = export_study.partition("/")
+            export_study = str(parquet_data.get("_base_study") or "study") + (separator + suffix)
         safe_study = "".join(
-            ch if (ch.isalnum() or ch in {"-", "_"}) else "_" for ch in str(selected_study)
+            ch if (ch.isalnum() or ch in {"-", "_"}) else "_" for ch in export_study
         )
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"{safe_study}_active_concepts_{timestamp}.tsv"

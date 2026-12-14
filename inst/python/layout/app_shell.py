@@ -32,8 +32,19 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
     return html.Div([
         dcc.Store(id="session-id-store", data=None, storage_type="session"),
         dcc.Store(id="session-heartbeat-store", data=None, storage_type="memory"),
+        dcc.Store(id="base-selected-study-store", data=default_study, storage_type="session"),
+        dcc.Store(id="comparison-selections-store", data={}, storage_type="session"),
         dcc.Store(id="selected-study-store", data=default_study),
+        dcc.Store(id="study-drafts-store", data={}, storage_type="session"),
+        dcc.Store(id="mapping-action-request-store", data=None),
+        dcc.Store(id="mapping-operation-result-store", data=None),
+        dcc.Store(id="mapping-operation-state-store", data=None),
+        dcc.Store(id="mapping-capability-store", data=None),
+        dcc.Store(id="mapping-progress-store", data=None),
+        dcc.Interval(id="mapping-progress-interval", interval=1000, n_intervals=0),
+        dcc.Store(id="study-load-result", data=None),
         dcc.Store(id="dashboard-data-store", data=None),  # Store full dashboard data for filtering
+        dcc.Store(id="dashboard-table-state", data=None),  # Snapshot survives dynamic grid unmounts
         dcc.Store(id="heritage-selection-store", data=None),  # Store selected heritages
         dcc.Store(id="loading-message-store", data=""),  # Store current loading message
         dcc.Store(id="clustering-results-store", data=None),  # Store clustering results
@@ -41,6 +52,7 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
         dcc.Store(id="clustering-trigger-store", data=None),  # Trigger for initial clustering
         dcc.Store(id="plots-update-trigger-store", data=None),  # Trigger for plot updates after filter changes
         dcc.Store(id="data-mode-store", data=None),  # Track current data mode: "patient" or "summary"
+        dcc.Store(id="demographics-preferences-store", data={}, storage_type="session"),
         dcc.Store(id="cluster-view-store", data="all"),  # Store cluster view selection ("all" or "C1", "C2", etc.)
         dcc.Interval(id="session-heartbeat-interval", interval=5 * 60 * 1000, n_intervals=0),
         html.Div([
@@ -112,6 +124,16 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
                     ),
                     html.Div(id="study-table-container", style={"maxHeight": "500px", "overflowY": "auto"})
                 ], id="sidebar-content", style={"padding": "10px"}),
+                html.Div([
+                    html.Label("Comparison", htmlFor="comparison-selector", style={"fontWeight": "600"}),
+                    dcc.Dropdown(id="comparison-selector", options=[], value=None, clearable=False),
+                ], id="comparison-selector-container", style={"display": "none"}),
+                html.Div(id="comparison-selection-error", role="alert", style={"padding": "0 10px", "color": "#a12424"}),
+                html.Div([
+                    html.Label("Occurrences", htmlFor="occurrence-selector", style={"fontWeight": "600"}),
+                    dcc.Dropdown(id="occurrence-selector", options=[], value=None, clearable=False),
+                    html.Div("Applied to analyses, tables and exports within the extracted window.", style={"fontSize": "12px", "marginTop": "5px"}),
+                ], style={"padding": "10px"}),
                 
                 # Filters section
                 html.Div([
@@ -162,6 +184,13 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
                                 "transition": "all 0.2s ease"
                             },
                             className="apply-table-selection-button"
+                        ),
+                        html.Button(
+                            "Apply Filters to Selection", id="apply-filters-selection-btn", n_clicks=0,
+                            style={"width": "calc(100% - 20px)", "padding": "10px",
+                                   "margin": "0 10px 15px", "backgroundColor": "#506b82",
+                                   "color": "white", "border": "none", "borderRadius": "6px",
+                                   "fontSize": "14px", "cursor": "pointer"},
                         ),
                         
                         # Heritage checkboxes
@@ -353,7 +382,7 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
                                 }
                             ),
                             html.P(
-                                "0 = disabled. Shows top N main concepts with highest SD of prevalence across the selected divergence cluster scope.",
+                                "Click Apply Filters. 0 = disabled. Keeps up to N main concept rows by SD of unrounded prevalence across the selected clusters. Zero-SD rows can fill remaining places; unknown scores are omitted.",
                                 style={
                                     "fontSize": "11px",
                                     "color": "#888",
@@ -509,6 +538,26 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
             
             # Main content area
             html.Div([
+                html.Div([
+                    html.Span(id="mapping-progress-text", role="status", **{"aria-live": "polite"}),
+                    html.Button("Cancel operation", id="mapping-cancel-job-btn", n_clicks=0, disabled=True,
+                                style={"marginLeft": "16px"}),
+                ], id="mapping-progress-panel", style={"display": "none"}),
+                # Cluster controls live outside dynamically mounted study tabs.
+                # One persistent instance per mode keeps callbacks and browser
+                # state bound to the same controls across tab/study changes.
+                html.Div([
+                    html.Span("Cluster view (Dashboard / Trajectories): ",
+                              style={"fontWeight": "600", "marginRight": "12px"}),
+                    dcc.RadioItems(id="cluster-view-selector-summary",
+                        options=[{"label": "All", "value": "all"}], value="all", inline=True,
+                        style={"display": "none"}, labelStyle={"marginRight": "15px", "cursor": "pointer"},
+                        inputStyle={"marginRight": "5px"}),
+                    dcc.RadioItems(id="cluster-view-selector-patient",
+                        options=[{"label": "All", "value": "all"}], value="all", inline=True,
+                        style={"display": "none"}, labelStyle={"marginRight": "15px", "cursor": "pointer"},
+                        inputStyle={"marginRight": "5px"}),
+                ], id="cluster-view-controls", style={"display": "none"}),
                 dcc.Loading(
                     id="loading-main",
                     type="circle",
@@ -533,22 +582,7 @@ def build_app_layout(default_study: Optional[str]) -> html.Div:
                     "pointerEvents": "none",
                     "display": "none"  # Hidden by default, shown when message exists
                 }),
-                html.Div([
-                    dcc.RadioItems(
-                        id="cluster-view-selector-summary",
-                        options=[{"label": "All", "value": "all"}],
-                        value="all",
-                        inline=True,
-                        style={"display": "none"}
-                    ),
-                    dcc.RadioItems(
-                        id="cluster-view-selector-patient",
-                        options=[{"label": "All", "value": "all"}],
-                        value="all",
-                        inline=True,
-                        style={"display": "none"}
-                    )
-                ], style={"display": "none"})
+
             ], id="main-content", style={
                 "marginLeft": "450px",
                 "padding": "20px",

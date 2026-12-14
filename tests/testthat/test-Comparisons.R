@@ -1,0 +1,77 @@
+test_that("named comparisons reuse the target and retain independent feature results", {
+  fixture <- comparison_fixture()
+  before <- data.table::copy(fixture$target)
+  first <- addComparison(fixture$target, "self", comparatorData = fixture$self)
+  firstSnapshot <- data.table::copy(first$comparisons$self)
+  result <- addComparison(first, "matched", comparatorData = fixture$matched)
+  expect_identical(fixture$target, before)
+  expect_identical(result$target, fixture$target$target)
+  expect_identical(result$comparisons$self, firstSnapshot)
+  expect_identical(result$activeComparison, "matched")
+  expect_identical(names(result$comparisons), c("self", "matched"))
+  self <- getDataFeatures(result, "self")
+  matched <- getDataFeatures(result, "matched")
+  expect_equal(self$CONTROL_SUBJECT_COUNT[self$CONCEPT_ID == 101], 2)
+  expect_equal(matched$CONTROL_SUBJECT_COUNT[matched$CONCEPT_ID == 101], 10)
+  expect_equal(self$TARGET_SUBJECT_COUNT, matched$TARGET_SUBJECT_COUNT)
+  expected <- suppressWarnings(stats::prop.test(c(10, 2), c(20, 20), correct = TRUE)$p.value)
+  expect_equal(self$CHI2Y_P_VALUE[self$CONCEPT_ID == 101], expected)
+  expect_equal(matched$CHI2Y_P_VALUE[matched$CONCEPT_ID == 101], 1)
+  expect_true(all(c("self__CONTROL_SUBJECT_COUNT", "matched__CONTROL_SUBJECT_COUNT") %in%
+    names(getDataFeatures(result, c("self", "matched"), "wide"))))
+  expect_identical(unique(getDataFeatures(result)$comparison), "matched")
+  active <- setActiveComparison(result, "self")
+  expect_identical(active$data_features, active$comparisons$self$data_features)
+  expect_setequal(unique(subset(active$data_initial, COHORT_DEFINITION_ID == "control")$SUBJECT_ID), paste0("c", 1:20))
+  expect_false(any(c("target", "comparisons", "concept_log", "schemaVersion") %in%
+    names(CohortContrast:::comparisonAsLegacy(result, "self"))))
+})
+
+test_that("comparison names, replacement and target subsets are explicit", {
+  fixture <- comparison_fixture()
+  result <- addComparison(fixture$target, "self", comparatorData = fixture$self)
+  expect_error(addComparison(result, "self", comparatorData = fixture$matched), "already exists")
+  expect_error(addComparison(result, "../bad", comparatorData = fixture$self), "Comparison names")
+  expect_error(addComparison(result, "other", comparatorData = fixture$self, targetIds = "missing"), "targetIds")
+  subset <- addComparison(result, "matched", comparatorData = fixture$matched, targetIds = paste0("t", 1:5))
+  features <- getDataFeatures(subset)
+  expect_equal(features$TARGET_SUBJECT_COUNT[features$CONCEPT_ID == 101], 5)
+  expect_equal(features$TARGET_SUBJECT_PREVALENCE[features$CONCEPT_ID == 101], 1)
+  expect_equal(nrow(subset$target$data_initial), 20)
+  expect_equal(nrow(subset(subset$data_initial, COHORT_DEFINITION_ID == "target")), 5)
+  replaced <- addComparison(result, "self", comparatorData = fixture$matched, overwrite = TRUE)
+  expect_equal(replaced$comparisons$self$revision, result$comparisons$self$revision + 1L)
+})
+
+test_that("upgrading a legacy result retains its complete extraction and exact IDs", {
+  fixture <- comparison_fixture()
+  result <- addComparison(fixture$target, "self", comparatorData = fixture$self)
+  flat <- CohortContrast:::comparisonAsLegacy(result, "self")
+  flat$comparisonSource <- data.table::copy(flat[c("data_patients", "data_initial", "data_person")])
+  flat$comparisonSource$coverage <- list(mode = "full", complete = TRUE)
+  flat$data_patients <- subset(flat$data_patients, CONCEPT_ID == 101)
+  upgraded <- addComparison(flat, "matched", comparatorData = fixture$matched)
+  expect_setequal(upgraded$target$data_patients$CONCEPT_ID, c(101, 102, 103))
+  expect_true(upgraded$target$coverage$complete)
+  expect_null(upgraded$comparisonSource)
+  expect_identical(upgraded$comparisons$default$data_features, flat$data_features)
+  flat$comparisonSource <- NULL
+  retained <- CohortContrast:::ensureComparisonStudy(flat)
+  expect_false(retained$target$coverage$complete)
+  if (requireNamespace("bit64", quietly = TRUE)) {
+    exact <- bit64::as.integer64(c("9007199254740993", "9007199254740994"))
+    expect_identical(CohortContrast:::comparisonIds(exact), as.character(exact))
+  }
+})
+
+test_that("fresh comparator labels use the retained target's canonical concept key", {
+  fixture <- comparison_fixture()
+  fixture$target$target$data_patients$CONCEPT_NAME[fixture$target$target$data_patients$CONCEPT_ID == 101] <- "A (2)"
+  fixture$self$data_patients$CONCEPT_NAME[fixture$self$data_patients$CONCEPT_ID == 101] <- "A"
+  result <- addComparison(fixture$target, "self", comparatorData = fixture$self)
+  feature <- subset(result$data_features, CONCEPT_ID == 101)
+  expect_equal(nrow(feature), 1)
+  expect_identical(feature$CONCEPT_NAME, "A (2)")
+  expect_equal(feature$TARGET_SUBJECT_COUNT, 10)
+  expect_equal(feature$CONTROL_SUBJECT_COUNT, 2)
+})

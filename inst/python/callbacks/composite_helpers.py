@@ -6,32 +6,38 @@ import numpy as np
 import pandas as pd
 
 from utils.helpers import normalize_concept_id as _normalize_concept_id
+from data.occurrences import concept_row_key
 
 
 def build_passed_concept_ids(active_concepts: List[Dict]) -> set:
-    passed_concept_ids = set()
-    for concept in active_concepts:
-        concept_id = concept.get("_concept_id") or concept.get("CONCEPT_ID")
-        if concept_id is None:
-            continue
-        passed_concept_ids.add(_normalize_concept_id(concept_id))
-        passed_concept_ids.add(str(concept_id))
-        passed_concept_ids.add(str(concept_id).replace(".0", ""))
-    return passed_concept_ids
+    """Retain complete row identities when applying the Top N selection."""
+    return {concept_row_key(concept) for concept in active_concepts}
+
+
+def restore_top_n_candidates(rows: List[Dict]) -> List[Dict]:
+    """Restore pre-ranking choices while retaining subsequent checkbox edits."""
+    restored = []
+    for source in rows:
+        row = source.copy()
+        if "_top_n_base_show" in row:
+            shown = bool(row.get("_show", False))
+            row["_show"] = (shown if shown != row.get("_top_n_show")
+                            else bool(row["_top_n_base_show"]))
+            row.pop("_top_n_base_show", None)
+            row.pop("_top_n_show", None)
+        restored.append(row)
+    return restored
 
 
 def apply_passed_concept_filter_to_table(data_to_use: List[Dict], passed_concept_ids: set) -> List[Dict]:
     updated_table_data = [row.copy() for row in data_to_use]
     for row in updated_table_data:
-        concept_id = row.get("_concept_id") or row.get("CONCEPT_ID")
-        if concept_id is None:
-            continue
-        norm_id = _normalize_concept_id(concept_id)
-        row["_show"] = row.get("_show", False) and (
-            norm_id in passed_concept_ids
-            or str(concept_id) in passed_concept_ids
-            or str(concept_id).replace(".0", "") in passed_concept_ids
-        )
+        flag = row.get("IS_ORDINAL", row.get("is_ordinal", False))
+        ordinal = (flag.strip().lower() in {"true", "1", "yes", "y"} if isinstance(flag, str)
+                   else bool(flag) if flag is not None and pd.notna(flag) else False)
+        row["_top_n_base_show"] = bool(row.get("_show", False))
+        row["_show"] = row["_top_n_base_show"] and not ordinal and concept_row_key(row) in passed_concept_ids
+        row["_top_n_show"] = row["_show"]
     return updated_table_data
 
 

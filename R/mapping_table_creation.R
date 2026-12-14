@@ -43,7 +43,7 @@ generateMappingTable <- function(abstractionLevel = 10, data = NULL, maxMinDataF
   #   need_to_map_concept_ids <- need_to_map_concept_ids %>%  dplyr::filter(.data$descendant_concept_id %in% data$data_patients$CONCEPT_ID)
   # }
 
-  max_minimal_separation_levels = unique(need_to_map_concept_ids %>% dplyr::select(.data$maximum_minimal_separation) %>% dplyr::pull())
+  max_minimal_separation_levels = unique(need_to_map_concept_ids %>% dplyr::select("maximum_minimal_separation") %>% dplyr::pull())
 
   # Create an empty dataframe with the specified columns
   complementaryMappingTable = data.frame(CONCEPT_ID = integer(), CONCEPT_NAME = character(), NEW_CONCEPT_ID = integer(), NEW_CONCEPT_NAME = character() , ABSTRACTION_LEVEL = integer(), TYPE = character(), stringsAsFactors = FALSE)
@@ -56,24 +56,24 @@ generateMappingTable <- function(abstractionLevel = 10, data = NULL, maxMinDataF
 
     mappings <- data$conceptsData$concept_ancestor %>% dplyr::filter(.data$max_levels_of_separation == min_separation_level - abstractionLevel) %>%
       dplyr::inner_join(maxMinDataFrame %>% dplyr::filter(.data$maximum_minimal_separation == abstractionLevel), by = c("ancestor_concept_id" = "descendant_concept_id")) %>%
-      dplyr::inner_join(concept_ids_to_map, by = "descendant_concept_id") %>% dplyr::select(concept_id = .data$descendant_concept_id,
-                                                                                            concept_id.new = .data$ancestor_concept_id)
+      dplyr::inner_join(concept_ids_to_map, by = "descendant_concept_id") %>% dplyr::select(concept_id = "descendant_concept_id",
+                                                                                            concept_id.new = "ancestor_concept_id")
 
     abstractionLevelMappingTable = mappings %>% dplyr::left_join(data$conceptsData$concept %>% dplyr::filter(is.na(.data$invalid_reason)), by = c("concept_id.new" = "concept_id"), suffix = c("", ".concept")) %>%
       dplyr::inner_join(data$data_patients %>% dplyr::filter(ABSTRACTION_LEVEL == -1) %>% dplyr::select(CONCEPT_ID, CONCEPT_NAME) %>% dplyr::distinct() , by = c("concept_id" = "CONCEPT_ID"), suffix = c("old", "")) %>%
-      dplyr::select(CONCEPT_ID = .data$concept_id,
-                    CONCEPT_NAME = .data$CONCEPT_NAME,
-                    NEW_CONCEPT_ID = .data$concept_id.new,
-                    NEW_CONCEPT_NAME = .data$concept_name) %>% as.data.frame() %>%
+      dplyr::select(CONCEPT_ID = "concept_id",
+                    CONCEPT_NAME = "CONCEPT_NAME",
+                    NEW_CONCEPT_ID = "concept_id.new",
+                    NEW_CONCEPT_NAME = "concept_name") %>% as.data.frame() %>%
                     dplyr::mutate(ABSTRACTION_LEVEL = abstractionLevel,
                                   TYPE = "hierarchy")
 
     #complementaryMappingTable <- updateMapping(abstractionLevelMappingTable)
     complementaryMappingTable <- rbind(complementaryMappingTable, abstractionLevelMappingTable)
   }
-  # complementaryMappingTable <- complementaryMappingTable %>% dplyr::select(CONCEPT_ID = .data$concept_id,
-  #                                                                          CONCEPT_ID.new = .data$concept_id.new,
-  #                                                                          CONCEPT_NAME.new = .data$concept_name.new)
+  # complementaryMappingTable <- complementaryMappingTable %>% dplyr::select(CONCEPT_ID = "concept_id",
+  #                                                                          CONCEPT_ID.new = "concept_id.new",
+  #                                                                          CONCEPT_NAME.new = "concept_name.new")
   complementaryMappingTable <- complementaryMappingTable %>% dplyr::mutate(NEW_CONCEPT_NAME = dplyr::if_else(is.na(.data$NEW_CONCEPT_NAME), paste("Unnamed concept", .data$NEW_CONCEPT_ID), .data$NEW_CONCEPT_NAME))
 
   return(complementaryMappingTable)
@@ -81,10 +81,10 @@ generateMappingTable <- function(abstractionLevel = 10, data = NULL, maxMinDataF
 
 #' @keywords internal
 assertAncestryCompleteness <- function(cdm){
-  concept_ids_to_check <- cdm$concept_ancestor %>% dplyr::select(.data$ancestor_concept_id) %>% dplyr::distinct()
+  concept_ids_to_check <- cdm$concept_ancestor %>% dplyr::select("ancestor_concept_id") %>% dplyr::distinct()
 
   joined_data <- concept_ids_to_check %>%
-    dplyr::left_join(cdm$concept %>% dplyr::filter(is.na(.data$invalid_reason)), by = c("ancestor_concept_id" = "concept_id")) %>% dplyr::select(.data$ancestor_concept_id, .data$concept_name) %>% as.data.frame()
+    dplyr::left_join(cdm$concept %>% dplyr::filter(is.na(.data$invalid_reason)), by = c("ancestor_concept_id" = "concept_id")) %>% dplyr::select("ancestor_concept_id", "concept_name") %>% as.data.frame()
   boolean_name <- is.na(joined_data$concept_name)
   all_rows_have_concept_name <- all(!boolean_name)
   if(!all_rows_have_concept_name){
@@ -114,9 +114,9 @@ updateMapping <- function(mappingTable) {
         CONCEPT_ID.new = dplyr::if_else(!is.na(.data$NEW_CONCEPT_ID.copy), .data$NEW_CONCEPT_ID.copy, .data$NEW_CONCEPT_ID),
         CONCEPT_NAME.new = dplyr::if_else(!is.na(.data$NEW_CONCEPT_NAME.copy), .data$NEW_CONCEPT_NAME.copy, .data$NEW_CONCEPT_NAME)
       ) %>%
-      dplyr::select(.data$CONCEPT_ID, .data$CONCEPT_NAME, NEW_CONCEPT_ID = .data$CONCEPT_ID.new, NEW_CONCEPT_NAME = .data$CONCEPT_NAME.new, .data$ABSTRACTION_LEVEL, .data$TYPE) %>%
+      dplyr::select("CONCEPT_ID", "CONCEPT_NAME", NEW_CONCEPT_ID = "CONCEPT_ID.new", NEW_CONCEPT_NAME = "CONCEPT_NAME.new", "ABSTRACTION_LEVEL", "TYPE") %>%
       dplyr::distinct()
-    # dplyr::select(.data$CONCEPT_ID, .data$CONCEPT_NAME, .data$NEW_CONCEPT_ID, .data$NEW_CONCEPT_NAME, .data$ABSTRACTION_LEVEL)
+    # dplyr::select("CONCEPT_ID", "CONCEPT_NAME", "NEW_CONCEPT_ID", "NEW_CONCEPT_NAME", "ABSTRACTION_LEVEL")
 
     # Check if any mappings were updated
     if (length(originalMapping) == length(mappingTable$NEW_CONCEPT_ID)){
@@ -137,7 +137,7 @@ updateMapping <- function(mappingTable) {
     dplyr::group_by(.data$CONCEPT_ID) %>%
     dplyr::slice_max(order_by = .data$global_count, n = 1, with_ties = FALSE) %>%
     dplyr::ungroup() %>%
-    dplyr::select(-.data$global_count)
+    dplyr::select(-"global_count")
 
   return(mappingTable)
 }
