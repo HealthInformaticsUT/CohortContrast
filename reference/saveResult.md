@@ -5,7 +5,7 @@ Save workflow outputs as parquet files
 ## Usage
 
 ``` r
-saveResult(data, pathToResults)
+saveResult(data, pathToResults, overwrite = FALSE)
 ```
 
 ## Arguments
@@ -16,4 +16,8 @@ saveResult(data, pathToResults)
 
 - pathToResults:
 
-  Path to the results folder, can be project's working directory
+  Parent directory for study folders
+
+- overwrite:
+
+  Whether to replace an existing study folder

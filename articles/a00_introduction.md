@@ -34,6 +34,13 @@ data.frame(
 
 These built-in studies are useful for trying the Viewer and for
 reproducing the examples used throughout the package documentation.
+Start with
+[Execution](https://healthinformaticsut.github.io/CohortContrast/articles/a01_execution.md)
+for a database-free demonstration. For a database-backed analysis, this
+article prepares the connection and cohort tables; continue with
+[iterative
+comparisons](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md)
+to extract one target and add several comparator analyses.
 
 ## Installation
 
@@ -44,13 +51,29 @@ Install the released version from CRAN:
 install.packages("CohortContrast")
 ```
 
-The development version remains available from GitHub:
+Install the published GitHub revision with:
 
 ``` r
 
 # install.packages("devtools")
 devtools::install_github("HealthInformaticsUT/CohortContrast")
 ```
+
+The named-comparison workflow and new selection arguments in these
+articles require **CohortContrast 1.1.0 or later**. Check the installed
+version:
+
+``` r
+
+packageVersion("CohortContrast")
+```
+
+During release preparation, some documented features may be available
+only in a supplied candidate source archive or local checkout. CRAN
+installs released versions, and `install_github()` installs the
+published repository revision; neither retrieves uncommitted local
+changes. Install the candidate itself when testing it, then restart R
+and the Viewer.
 
 ## Load packages
 
@@ -111,23 +134,29 @@ cdm <- CDMConnector::cdmFromCon(
 
 ## Configuring Python dependencies (for GUI and summary precompute)
 
-If you plan to use the interactive viewer
-([`runCohortContrastViewer()`](https://healthinformaticsut.github.io/CohortContrast/reference/runCohortContrastViewer.md))
-or summary precompute
-([`precomputeSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/precomputeSummary.md)),
-configure Python and install required Python packages:
+Loading, mapping and saving patient studies, and reading saved
+summaries, run in R. The interactive Viewer, summary precomputation and
+plot exports also need Python. Configure an environment and check it
+first:
 
 ``` r
 
 configurePython()
-installPythonDeps()
 checkPythonDeps()
+# If the check reports missing or incompatible dependencies:
+# installPythonDeps()
 ```
+
+HTML export does not require a browser installation. PNG export uses
+Kaleido with an installed Chrome or Chromium executable; see
+[Execution](https://healthinformaticsut.github.io/CohortContrast/articles/a01_execution.md)
+for the export workflow.
 
 ## Air-gapped server setup
 
-If you are deploying on an offline or air-gapped environment, see the
-supplementary article **Air-gapped server setup**:
+If you are deploying on an offline or air-gapped environment, follow
+[Air-gapped server
+setup](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.md):
 
 - [`vignette("a10_air_gapped_server_setup", package = "CohortContrast")`](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.md)
 

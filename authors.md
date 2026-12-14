@@ -10,17 +10,17 @@
 ## Citation
 
 Source:
-[`DESCRIPTION`](https://github.com/HealthInformaticsUT/CohortContrast/blob/HEAD/DESCRIPTION)
+[`DESCRIPTION`](https://github.com/HealthInformaticsUT/CohortContrast/blob/main/DESCRIPTION)
 
 Haug M, Kolde R (2026). *CohortContrast: Enrichment Analysis of
 Clinically Relevant Concepts in Common Data Model Cohort Data*. R
-package version 1.0.0,
+package version 1.1.0,
 <https://healthinformaticsut.github.io/CohortContrast/>.
 
     @Manual{,
       title = {CohortContrast: Enrichment Analysis of Clinically Relevant Concepts in Common Data Model Cohort Data},
       author = {Markus Haug and Raivo Kolde},
       year = {2026},
-      note = {R package version 1.0.0},
+      note = {R package version 1.1.0},
       url = {https://healthinformaticsut.github.io/CohortContrast/},
     }

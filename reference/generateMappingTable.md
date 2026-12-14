@@ -58,24 +58,4 @@ if (requireNamespace("nanoparquet", quietly = TRUE)) {
   )
   mappingTable
 }
-#> --------------------------------- 
-#> Generating mapping table list ... 
-#> --------------------------------- 
-#> Timestamp:  2026-04-22 17:41:37 
-#> 
-#> ---------------------------------------------- 
-#> Generating mapping for abstraction level 1 ... 
-#> ---------------------------------------------- 
-#> Timestamp:  2026-04-22 17:41:37 
-#> 
-#>   CONCEPT_ID                                           CONCEPT_NAME
-#> 1    4176729 Treatment planning for external beam radiation therapy
-#> 2    2107968                                      Lobectomy of lung
-#> 3    2108158                                  Partial pneumonectomy
-#> 4      32815                                      Death Certificate
-#>   NEW_CONCEPT_ID NEW_CONCEPT_NAME ABSTRACTION_LEVEL      TYPE
-#> 1        4008211     Radiotherapy                 0 hierarchy
-#> 2        2107967        Lobectomy                 0 hierarchy
-#> 3        2107967        Lobectomy                 0 hierarchy
-#> 4          32280            Death                 0 hierarchy
 ```

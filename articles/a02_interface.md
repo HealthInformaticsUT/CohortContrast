@@ -2,19 +2,33 @@
 
 ## Introduction
 
-After running a study with `createOutputFiles = TRUE` (or generating
-summaries with
-[`precomputeSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/precomputeSummary.md)),
-launch the viewer:
+This guide describes the Viewer in CohortContrast 1.1.0 or later. Check
+`packageVersion("CohortContrast")`; see
+[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html#installation)
+for released and candidate installation options.
+
+After saving a patient study with
+[`saveCohortContrastStudy()`](https://healthinformaticsut.github.io/CohortContrast/reference/saveCohortContrastStudy.md)
+or `createOutputFiles = TRUE`, or exporting aggregates with
+[`precomputeSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/precomputeSummary.md),
+launch the Viewer on the directory containing the study folders:
 
 ``` r
 
 exampleDataDir <- system.file("example", "st", package = "CohortContrast", mustWork = TRUE)
 
 CohortContrast::runCohortContrastViewer(
-  dataDir = exampleDataDir
+  dataDir = exampleDataDir,
+  openBrowser = FALSE
 )
 ```
+
+Open the printed local URL when ready. Python is required; configure and
+check the environment as described in
+[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md).
+Use
+[`stopCohortContrastViewer()`](https://healthinformaticsut.github.io/CohortContrast/reference/stopCohortContrastViewer.md)
+to stop the background process.
 
 The bundled example studies include both patient-level and summary-mode
 outputs:
@@ -46,10 +60,22 @@ Use the **Studies** panel to pick a study. The badge next to the title
 confirms whether the data is loaded in **Patient Level Data** mode or
 **Summary Mode**.
 
+For a named study, **Comparison** selects its saved comparator analysis.
+The global **Occurrences** selector chooses All or an available numbered
+view from 1 through 10. These choices select the populations, statistics
+and timing view together. See [iterative
+comparisons](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md)
+for the R workflow and the meaning of retained occurrences.
+
 ![Studies panel and data mode
 badge](../reference/figures/a02_study_selection.png)
 
 Studies panel and data mode badge
+
+The concept table keeps domain and abstraction level separate, including
+when they share a concept ID. Use the **Heritage Type** and **Level**
+columns to distinguish and filter these rows in patient and summary
+modes.
 
 ## Main workflow in the UI
 
@@ -61,8 +87,8 @@ Recommended order:
 4.  Optionally refine visibility using the table **Show** column and
     click **Apply Table Selection**.
 5.  Inspect **Trajectories**, **Overlap**, and **Demographics**.
-6.  Use **Mappings** (patient mode) for concept merges and review
-    mapping history.
+6.  Use **Mappings** to merge patient concepts in a private draft,
+    review history, then save a new study copy.
 
 ## Tabs
 
@@ -73,8 +99,8 @@ Recommended order:
   table.
 - **Demographics**: cohort, cluster, and concept-level age/sex
   summaries.
-- **Mappings**: manual and suggestion-based concept merges (patient
-  mode), plus mapping history.
+- **Mappings**: patient-level merges through R, private drafts and
+  mapping history; summaries remain read-only.
 - **Help**: in-app methods and control reference.
 
 See also:
@@ -100,20 +126,30 @@ See also:
 
 In patient mode, the **Mappings** tab includes:
 
-- **Manual Merge**: select main concepts in the **Map** column, create a
-  merged concept, and apply.
-- **Hierarchy Suggestions**: tune hierarchy parameters, click **Update
-  Hierarchy Suggestions**, then merge selected rows.
-- **Correlation Suggestions**: tune correlation parameters, click
-  **Update Correlation Suggestions**, then merge selected rows.
+- **Manual candidates**: select concepts in the same domain and level,
+  review the merge form, then apply it to a private study draft.
+- **Hierarchy Suggestions**: tune parameters and click **Update
+  Hierarchy Suggestions** to review candidates.
+- **Correlation Suggestions**: tune parameters and click **Update
+  Correlation Suggestions** to review candidates.
 - **Mapping History**: audited list of applied mappings.
 
-![Mappings tab with manual
-merge](../reference/figures/a02_mappings_manual.png)
+The R backend applies patient-level merges to retained canonical records
+and refreshes all comparators and occurrence views. Working edits stay
+in the Viewer process’s memory; a merge does not automatically write a
+study copy. The original study is unchanged. Existing cluster
+assignments are preserved while their concept summaries are refreshed;
+mapping does not fit new clusters.
 
-Mappings tab with manual merge
-
-![Mappings tab with hierarchy and correlation
-suggestions](../reference/figures/a02_mappings_suggestions.png)
-
-Mappings tab with hierarchy and correlation suggestions
+**Save Study State Copy** explicitly writes a complete new folder and
+can take longer than an in-memory merge. A relative folder name is
+resolved alongside the original study. Save before stopping or
+restarting the Viewer. Unsaved inactive drafts may be removed after
+three hours; an active browser keeps its session alive. Summary mode and
+unavailable R backends remain read-only. See
+[Mappings](https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.md)
+for operation feedback, mapping history and saving. You can also use
+[`applyConceptMapping()`](https://healthinformaticsut.github.io/CohortContrast/reference/applyConceptMapping.md)
+and
+[`saveCohortContrastStudy()`](https://healthinformaticsut.github.io/CohortContrast/reference/saveCohortContrastStudy.md)
+directly in R.

@@ -2,7 +2,8 @@
 
 Generates aggregated summary data from patient-level parquet files,
 removing all individual patient information. This creates a "summary
-mode" dataset that can be shared without privacy concerns.
+mode" dataset without patient identifiers. Review the selected
+disclosure settings before sharing the output.
 
 ## Usage
 
@@ -14,7 +15,10 @@ precomputeSummary(
   conceptLimit = 60,
   minCellCount = 0,
   maxParallelJobs = 1,
-  minibatchKMeansCutoffPatients = 50000
+  minibatchKMeansCutoffPatients = 50000,
+  generatorTables = TRUE,
+  overlapConceptLimit = 500,
+  overlapOccurrences = NULL
 )
 ```
 
@@ -22,12 +26,20 @@ precomputeSummary(
 
 - studyPath:
 
-  Path to directory containing patient-level parquet files
-  (data_patients.parquet, data_features.parquet, etc.)
+  A patient-level `CohortContrastObject` or the path to a directory
+  containing patient-level parquet files (data_patients.parquet,
+  data_features.parquet, etc.). Objects are saved privately to a
+  temporary study folder, which is removed when this function finishes
+  or fails.
 
 - outputPath:
 
-  Path for output summary files. Default is studyPath + "\_summary"
+  Summary output folder, separate from studyPath. Default is studyPath +
+  "\_summary" for path input. Required for object input. Use an empty
+  folder for a new export. Unrelated CSVs already in an output folder
+  are rejected rather than deleted. Folders containing patient-level
+  study files are rejected to keep aggregate exports separate from
+  patient data.
 
 - clusterKValues:
 
@@ -40,9 +52,16 @@ precomputeSummary(
 
 - minCellCount:
 
-  Minimum patient count for small cell suppression (privacy). Counts
-  between 1 and (minCellCount-1) are rounded up to minCellCount. Default
-  is 0 (disabled). Set to e.g. 5 to apply suppression.
+  Minimum patient count for small cell suppression (privacy). Existing
+  viewer tables round counts between 1 and (minCellCount-1) up to
+  minCellCount. New occurrence and burden tables merge adjacent bands
+  instead. Pair timing and numbered-occurrence timing always require at
+  least max(minCellCount, 5) actual patients. Unsupported pair counts
+  are missing; pairs with insufficient support are omitted. Pair medians
+  and correlations require at least 20 patients. Counts are never raised
+  to meet these rules. Default is 0, disabling legacy suppression while
+  retaining these timing requirements. Set to e.g. 5 to apply
+  suppression to the other tables.
 
 - maxParallelJobs:
 
@@ -54,6 +73,34 @@ precomputeSummary(
 
   If target patient count is greater than this value, clustering uses
   MiniBatchKMeans instead of KMedoids. Default is 50000.
+
+- generatorTables:
+
+  Include the additional aggregate tables. Default is TRUE. Cluster
+  solutions with a cluster smaller than max(minCellCount, 20) are
+  skipped. FALSE omits these additional tables and retains the earlier
+  clustering rules. First-occurrence timing and export status are always
+  generated.
+
+- overlapConceptLimit:
+
+  Maximum number of full clinical rows included in overlap pair
+  calculations, independently of `conceptLimit`. A positive whole number
+  or `Inf` for no limit. Default is 500. With automatic occurrence
+  selection, main rows take priority within this limit. With explicit
+  `overlapOccurrences`, insufficient capacity raises an error and
+  preserves the previous complete export.
+
+- overlapOccurrences:
+
+  Numbered occurrence rows to include in overlap pairs in the all-record
+  analysis, in addition to every retained main row. `NULL` keeps
+  automatic selection with main rows first; `integer(0)` explicitly
+  selects main rows only. Otherwise provide whole numbers from 1 to 10;
+  duplicates are removed and ranks sorted. Numbered analysis views
+  retain only their own selected occurrence. Larger selections require
+  more memory and computation because the number of pairs grows
+  quadratically.
 
 ## Value
 
@@ -71,12 +118,51 @@ A list with:
 
   Study metadata including demographics and clustering info
 
+- status:
+
+  Export state (complete or partial) and a compact table of written,
+  skipped and failed outputs with reasons.
+
+- comparisons:
+
+  For a named-comparison study, exports for each saved comparison. All
+  named views are exported, with the active view also materialized at
+  the root for older readers.
+
+- activeComparison:
+
+  The active named view, when exporting a comparison study.
+
 ## Details
 
-The function pre-computes: - Concept-level time distribution statistics
-(for violin/box plots) - Age and gender statistics per concept - Ordinal
-concept summaries (1st, 2nd, 3rd occurrences) - Clustering results for
-k=2,3,4,5 clusters - Cluster overlap and differentiation metrics
+Named-comparison studies export complete all-record and applicable
+numbered occurrence analyses (1 to 10) in separate folders, retaining
+every comparator. Numbering uses distinct finite recorded relative times
+per patient/concept key. Patients without the selected occurrence remain
+in the cohort denominator. The selected analysis is also exposed at the
+root for older readers. Both views can be read and switched without
+patient records using
+[`readSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/readSummary.md)
+and
+[`setOccurrenceMode()`](https://healthinformaticsut.github.io/CohortContrast/reference/setOccurrenceMode.md).
+Exporting several views requires more computation and disk space than
+one view.
+
+The function pre-computes:
+
+- Concept-level timing for all occurrences and for the first record per
+  patient
+
+- Age and gender statistics per concept
+
+- Ordinal concept summaries (1st, 2nd, 3rd occurrences)
+
+- Clustering results for k=2,3,4,5 clusters
+
+- Cluster overlap and differentiation metrics
+
+- Occurrence-count, patient-burden and pair-timing tables for external
+  analysis
 
 ## Examples
 
@@ -99,86 +185,5 @@ if (requireNamespace("reticulate", quietly = TRUE) &&
     result$outputPath
   }
 }
-#> Configuring Python environment for CohortContrast Viewer...
-#> Using system Python: /Users/markushaug/.virtualenvs/r-cohortcontrast-viewer/bin/python3
-#> Python configuration complete.
-#> Python version: 3.13
-#> Python path: /Users/markushaug/.virtualenvs/r-cohortcontrast-viewer/bin/python
-#> All required Python packages are installed.
-#> Pre-computing summary data for: /Users/markushaug/UT/R-packages/Develop/CohortContrast/inst/example/st/lc500
-#> This may take a few minutes for large datasets...
-#> 17:41:49 [INFO] ============================================================
-#> 17:41:49 [INFO] Pre-computing summary for: /Users/markushaug/UT/R-packages/Develop/CohortContrast/inst/example/st/lc500
-#> 17:41:49 [INFO] Output directory: /var/folders/04/_j3s9x5j6mvf0cbxxbbgy5_00000gn/T/RtmpeYfpSH/lc500_summary
-#> 17:41:49 [INFO] Concept limit: 20
-#> 17:41:49 [INFO] Min cell count: 0
-#> 17:41:49 [INFO] MiniBatchKMeans cutoff patients: 50000
-#> 17:41:49 [INFO] ============================================================
-#> 17:41:49 [INFO] Starting: Loading parquet files
-#> 17:41:49 [INFO]   data_patients: 4,656 rows
-#> 17:41:49 [INFO]   data_features: 16 rows
-#> 17:41:49 [INFO]   data_initial: 1,000 rows
-#> 17:41:49 [INFO]   data_person: 1,000 rows
-#> 17:41:49 [INFO]   complementaryMappingTable: 0 rows
-#> 17:41:49 [INFO] Completed: Loading parquet files (0.12s)
-#> 17:41:49 [INFO] Starting: Pre-processing data
-#> 17:41:49 [INFO] Filtering target cohort...
-#> 17:41:49 [INFO] Target cohort: 500 patients, 4,183 rows
-#> 17:41:49 [INFO] Exploding TIME_TO_EVENT arrays...
-#> 17:41:49 [INFO] Filtered to 16 concepts from data_features (8,139 -> 8,139 events)
-#> 17:41:49 [INFO] Exploded data: 8,139 individual events
-#> 17:41:49 [INFO] Computing patient ages...
-#> 17:41:49 [INFO] Computed ages for 500 patients
-#> 17:41:49 [INFO] Building concept lookups...
-#> 17:41:49 [INFO] From data_initial - Target: 500, Control: 500 patients
-#> 17:41:49 [INFO] Completed: Pre-processing data (0.02s)
-#> 17:41:49 [INFO] ✓ Copied complementaryMappingTable.parquet
-#> 17:41:49 [INFO] Starting: Computing concept summaries (vectorized)
-#> 17:41:49 [INFO] Computing summaries for 16 concepts...
-#> 17:41:49 [INFO] Computing histograms and KDE distributions...
-#> 17:41:49 [INFO] Computing demographics per concept...
-#> 17:41:49 [INFO] Generated 16 concept summaries
-#> 17:41:49 [INFO] Completed: Computing concept summaries (vectorized) (0.04s)
-#> 17:41:49 [INFO] ✓ Generated concept_summaries.parquet: 16 rows
-#> 17:41:49 [INFO] Starting: Computing ordinal summaries (vectorized)
-#> 17:41:49 [INFO] Assigning ordinals to events...
-#> 17:41:49 [INFO] Found 6 max ordinal across all concepts
-#> 17:41:49 [INFO] Computing stats for 17 ordinal groups
-#> 17:41:49 [INFO] Computing demographics per ordinal group...
-#> 17:41:49 [INFO] Calculating target and control ordinal occurrence counts...
-#> 17:41:49 [INFO] Processing control cohort ordinals (counting all ordinals, no 50% threshold)...
-#> 17:41:49 [INFO] Found 9 control ordinal groups (all ordinals counted)
-#> 17:41:49 [INFO] Matched 8 target ordinal groups with control data
-#> 17:41:49 [INFO] Generated 17 ordinal summaries
-#> 17:41:49 [INFO] Completed: Computing ordinal summaries (vectorized) (0.05s)
-#> 17:41:49 [INFO] ✓ Generated ordinal_summaries.parquet: 17 rows
-#> 17:41:49 [INFO] Starting: Computing study demographics
-#> 17:41:49 [INFO] Completed: Computing study demographics (0.00s)
-#> 17:41:49 [INFO] Starting: Computing clustering for k=[2, 3]
-#> 17:41:49 [INFO] Computing clustering for k=2...
-#> 17:41:49 [INFO] Computing clustering for k=3...
-#> 17:41:49 [INFO] ✓ k=2: silhouette=0.298, patients=500
-#> 17:41:49 [INFO] ✓ k=3: silhouette=0.418, patients=500
-#> 17:41:49 [INFO] Completed: Computing clustering for k=[2, 3] (0.22s)
-#> 17:41:49 [INFO] Starting: Computing demographic distributions
-#> 17:41:49 [INFO] Completed: Computing demographic distributions (0.00s)
-#> 17:41:49 [INFO] Counted 16 unique main concepts (significant concepts)
-#> 17:41:49 [INFO] Starting: Saving metadata
-#> 17:41:49 [INFO] ✓ Generated metadata.json
-#> 17:41:49 [INFO] Completed: Saving metadata (0.00s)
-#> 17:41:49 [INFO] ✓ Copied desc.txt
-#> 17:41:49 [INFO] ============================================================
-#> 17:41:49 [INFO] Summary generation complete!
-#> 17:41:49 [INFO] Output: /var/folders/04/_j3s9x5j6mvf0cbxxbbgy5_00000gn/T/RtmpeYfpSH/lc500_summary
-#> 17:41:49 [INFO] Files generated: 9
-#> 17:41:49 [INFO] Total time: 0.46s
-#> 17:41:49 [INFO] ============================================================
-#> Pre-computing summary for: /Users/markushaug/UT/R-packages/Develop/CohortContrast/inst/example/st/lc500
-#> Output directory: /var/folders/04/_j3s9x5j6mvf0cbxxbbgy5_00000gn/T/RtmpeYfpSH/lc500_summary 
-#> 
-#> Summary generation complete!
-#> Output directory: /var/folders/04/_j3s9x5j6mvf0cbxxbbgy5_00000gn/T/RtmpeYfpSH/lc500_summary
-#> Files generated: 9
-#> [1] "/var/folders/04/_j3s9x5j6mvf0cbxxbbgy5_00000gn/T/RtmpeYfpSH/lc500_summary"
 # }
 ```

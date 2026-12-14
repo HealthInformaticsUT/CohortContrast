@@ -1,5 +1,13 @@
 # Interpreting Results with lc500
 
+This guide inspects the bundled `lc500` example, which uses the older
+single-comparison layout. The current loader retains its compatible
+active views. For new studies with several comparators, use
+[`getDataFeatures()`](https://healthinformaticsut.github.io/CohortContrast/reference/getDataFeatures.md)
+to select a comparison and occurrence explicitly; see the
+[iterative-comparison
+workflow](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md).
+
 ## Goal
 
 This vignette explains what each patient-mode output dataframe stores in
@@ -26,11 +34,14 @@ returns a `CohortContrastObject` with these key components:
 
 &nbsp;
 
-    #> [1] "data_patients"             "data_initial"             
-    #> [3] "data_person"               "data_features"            
-    #> [5] "conceptsData"              "complementaryMappingTable"
-    #> [7] "selectedFeatureData"       "trajectoryDataList"       
-    #> [9] "config"
+    #>  [1] "data_patients"             "data_initial"             
+    #>  [3] "data_person"               "data_features"            
+    #>  [5] "conceptsData"              "complementaryMappingTable"
+    #>  [7] "selectedFeatureData"       "trajectoryDataList"       
+    #>  [9] "config"                    "target"                   
+    #> [11] "schemaVersion"             "comparisons"              
+    #> [13] "concept_log"               "revision"                 
+    #> [15] "activeComparison"
 
 ## `data_initial`
 

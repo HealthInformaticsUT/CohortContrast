@@ -1,11 +1,18 @@
 # Articles
 
-### All vignettes
+### Start here
 
 - [Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md):
 - [Execution](https://healthinformaticsut.github.io/CohortContrast/articles/a01_execution.md):
+- [Iterative Comparisons and Concept
+  Decisions](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md):
 - [Graphical User
   Interface](https://healthinformaticsut.github.io/CohortContrast/articles/a02_interface.md):
+- [Air-gapped Server
+  Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.md):
+
+### Viewer guides
+
 - [Dashboard Composite
   Plot](https://healthinformaticsut.github.io/CohortContrast/articles/a03_dashboard_composite.md):
 - [Trajectories
@@ -20,8 +27,9 @@
   Tab](https://healthinformaticsut.github.io/CohortContrast/articles/a08_demographics_tab.md):
 - [Sidepanel Filters and
   Controls](https://healthinformaticsut.github.io/CohortContrast/articles/a09_sidepanel_controls.md):
-- [Air-gapped Server
-  Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.md):
+
+### Examples and interpretation
+
 - [Interpreting Results with
   lc500](https://healthinformaticsut.github.io/CohortContrast/articles/a11_interpreting_results_lc500.md):
 - [Interpreting Summary Results with

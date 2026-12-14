@@ -1,6 +1,6 @@
-# Function for automatically combining concepts by hierarchy mapping
+# Combine concepts using patient-level correlation
 
-Function for automatically combining concepts by hierarchy mapping
+Combine concepts using patient-level correlation
 
 ## Usage
 
@@ -30,7 +30,7 @@ automaticCorrelationCombineConcepts(
 
 - maxDaysInBetween:
 
-  minimum days between concepts to use for automatic concept combining
+  maximum median days between concepts for automatic concept combining
 
 - heritageDriftAllowed:
 
@@ -117,22 +117,6 @@ combined <- automaticCorrelationCombineConcepts(
   minCorrelation = 0.5,
   maxDaysInBetween = 2
 )
-#> ! Automatic correlation mapping iteration 1
 combined$data_features
-#>   CONCEPT_ID CONCEPT_NAME ABSTRACTION_LEVEL TARGET_SUBJECT_COUNT
-#> 1          1    Concept A                -1                    3
-#> 2          2    Concept B                -1                    3
-#>   CONTROL_SUBJECT_COUNT TIME_TO_EVENT TARGET_SUBJECT_PREVALENCE
-#> 1                     2       0, 0, 0                      0.75
-#> 2                     1       1, 1, 1                      0.75
-#>   CONTROL_SUBJECT_PREVALENCE PREVALENCE_DIFFERENCE_RATIO CHI2Y CHI2Y_P_VALUE
-#> 1                       0.50                         1.5  TRUE          0.10
-#> 2                       0.25                         3.0  TRUE          0.01
-#>   LOGITTEST LOGITTEST_P_VALUE      HERITAGE
-#> 1     FALSE                 1 drug_exposure
-#> 2     FALSE                 1 drug_exposure
 combined$complementaryMappingTable
-#> [1] CONCEPT_ID        CONCEPT_NAME      NEW_CONCEPT_ID    NEW_CONCEPT_NAME 
-#> [5] ABSTRACTION_LEVEL TYPE             
-#> <0 rows> (or 0-length row.names)
 ```

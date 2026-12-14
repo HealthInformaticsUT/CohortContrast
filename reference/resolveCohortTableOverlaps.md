@@ -40,10 +40,4 @@ cdm <- list(
 )
 
 resolveCohortTableOverlaps(cohortTable, cdm)
-#> # A tibble: 3 × 4
-#>   cohort_definition_id subject_id cohort_start_date cohort_end_date
-#>                  <int>      <int> <date>            <date>         
-#> 1                    1          1 2020-01-03        2020-01-10     
-#> 2                    1          1 2020-01-11        2020-01-18     
-#> 3                    1          2 2020-02-01        2020-02-10     
 ```

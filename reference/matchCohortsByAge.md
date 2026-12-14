@@ -62,30 +62,6 @@ matched <- matchCohortsByAge(
   tableToMatch = tableToMatch,
   maxAllowedAgeDifference = 1
 )
-#> Average age difference before matching: 2.02 years
-#> Matched 5 pairs
-#> Average age difference after matching: 0.40 years (max allowed: 1)
 nrow(tableToMatch)
-#> [1] 8
 matched
-#> $source
-#> # A tibble: 5 × 4
-#>   cohort_definition_id subject_id cohort_start_date cohort_end_date
-#>                  <int>      <int> <date>            <date>         
-#> 1                    1          5 2020-01-01        2020-01-10     
-#> 2                    1          4 2020-01-01        2020-01-10     
-#> 3                    1          3 2020-01-01        2020-01-10     
-#> 4                    1          2 2020-01-01        2020-01-10     
-#> 5                    1          1 2020-01-01        2020-01-10     
-#> 
-#> $tableToMatch
-#> # A tibble: 5 × 4
-#>   cohort_definition_id subject_id cohort_start_date cohort_end_date
-#>                  <int>      <int> <date>            <date>         
-#> 1                    2         12 2020-01-01        2020-01-10     
-#> 2                    2          8 2020-01-01        2020-01-10     
-#> 3                    2         11 2020-01-01        2020-01-10     
-#> 4                    2          7 2020-01-01        2020-01-10     
-#> 5                    2          6 2020-01-01        2020-01-10     
-#> 
 ```

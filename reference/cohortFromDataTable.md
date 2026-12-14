@@ -41,12 +41,4 @@ data <- tibble::tribble(
 )
 targetTable <- cohortFromDataTable(data = data, cohortId = 2)
 targetTable
-#> # A tibble: 5 × 4
-#>   cohort_definition_id subject_id cohort_start_date cohort_end_date
-#>                  <dbl>      <dbl> <chr>             <chr>          
-#> 1                    2       5325 1982-06-02        2019-03-17     
-#> 2                    2       3743 1997-03-23        2018-10-07     
-#> 3                    2       2980 2004-09-29        2018-04-01     
-#> 4                    2       1512 2006-08-11        2017-11-29     
-#> 5                    2       2168 1977-06-25        2018-11-22     
 ```

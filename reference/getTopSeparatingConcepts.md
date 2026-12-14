@@ -96,16 +96,4 @@ if (requireNamespace("nanoparquet", quietly = TRUE)) {
   head(top_auto)
   head(top_k3)
 }
-#>        id                                                   name enrichment
-#> 1   32280                                                  Death      100.0
-#> 2   32815                                      Death Certificate      100.0
-#> 3 4008211                                           Radiotherapy       34.2
-#> 4 4008226                                           Chemotherapy       32.8
-#> 5 4176729 Treatment planning for external beam radiation therapy       32.8
-#>   target_prevalence
-#> 1             0.312
-#> 2             0.294
-#> 3             0.342
-#> 4             0.328
-#> 5             0.328
 ```

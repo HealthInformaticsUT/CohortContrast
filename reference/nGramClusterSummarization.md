@@ -39,20 +39,5 @@ if (requireNamespace("nanoparquet", quietly = TRUE) &&
   clusterSummary <- suppressWarnings(nGramClusterSummarization(ngrams))
   head(clusterSummary)
 }
-#> ! Running n-gram discovery...
-#> ! Running n = 2
-#> ! Running n = 3
-#> ! Running n = 4
-#> ! Running n = 5
-#> ✔ Running n-gram discovery.
-#> ! Running n-gram clustering...
-#> ✔ Running n-gram clustering.
-#> # A tibble: 4 × 6
-#>   ngram_cluster n_phases avg_persons total_unique_patients avg_time top_concepts
-#>           <int>    <int>       <dbl>                 <int>    <dbl> <chr>       
-#> 1             3        6        172.                   437     6.99 Malignant t…
-#> 2             4        2        232.                   355    31.7  Outpatient …
-#> 3             2        2        126.                   149    32.3  Chemotherap…
-#> 4             1        3        118                    155   216.   Death + Pal…
 # }
 ```

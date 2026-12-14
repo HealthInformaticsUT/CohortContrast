@@ -37,5 +37,4 @@ A list with:
 studyPath <- system.file("example", "st", "lc500s", package = "CohortContrast")
 info <- checkDataMode(studyPath)
 info$mode
-#> [1] "summary"
 ```

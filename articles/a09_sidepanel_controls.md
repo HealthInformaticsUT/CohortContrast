@@ -36,11 +36,18 @@ Sidepanel controls
 
 Most sidepanel inputs are **staged** until you click **Apply Filters**.
 
+- Selecting a study, comparison or occurrence is different: it loads
+  that analysis view immediately. Wait for its current table and plot
+  before continuing with filter or table edits.
 - Moving sliders, changing heritage checkboxes, changing cluster count,
   or editing Top N does not immediately recalculate active concepts.
 - **Apply Filters** is the commit action for filter state.
-- **Apply Table Selection** is the commit action for manual `Show`
-  checkbox edits made in the Dashboard table.
+- **Apply Table Selection** commits exact manual `Show` checks in the
+  Dashboard table. **Apply Filters to Selection** instead intersects
+  those checks with the sidebar criteria.
+- **Select all filtered rows** and **Deselect all filtered rows** edit
+  every grid-filter match, including other pages, preserving nonmatching
+  checks. Apply the edits to update the composite.
 
 ## Action buttons
 
@@ -58,22 +65,51 @@ when rendering the dashboard.
 
 ### Apply Table Selection
 
-Persists manual table `Show` values as active visibility state.
+Persists the exact manual table `Show` values without reapplying sidebar
+criteria, Top N or cluster-prevalence limits. Ordinal subrows are
+plotted with their selected parent; selecting a parent does not
+automatically select its subrows.
 
-Special rule:
+### Apply Filters to Selection
 
-- if an ordinal row is set to `Show = TRUE`, its linked main concept is
-  also forced to `TRUE`.
+Intersects checked rows with sidebar criteria in the current occurrence
+view. It can remove checked rows but cannot add an unchecked row. For
+two selected concepts where one fails a raised threshold, **Apply Table
+Selection** keeps both and **Apply Filters to Selection** keeps only the
+passing one.
 
 ### Recluster
 
 Runs live reclustering only in **Patient** mode.
 
+- Opening an original or newly saved patient view can fit its initial
+  model. **Recluster** is the explicit action for fitting another
+  patient model; **Apply Filters** and manual table selection do not fit
+  one.
 - In **Summary** mode this button is disabled.
 - Summary clustering changes are applied when **Apply Filters** is
   pressed with the selected cluster count.
 
+Applying a patient merge retains existing assignments and refreshes
+their concept summaries. A comparison or occurrence in that working
+study without previous assignments asks for **Recluster** instead of
+fitting automatically. Merge and Save show live progress and support
+cancellation; they are separate from the initial data/table/model
+preparation when opening a saved study. See the [Mappings
+guide](https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.md)
+for the unsaved RAM workflow and error recovery.
+
 ## Sidepanel controls
+
+### Comparison and Occurrences
+
+These selectors switch the whole analysis together, including the table,
+plots and exports. Comparisons keep their own target subsets,
+denominators and test settings. **Occurrences** selects All retained
+records or a numbered occurrence from 1 to 10 when available. It refers
+to timings retained in the extracted study, not first-ever clinical
+history. The ordinal-row checkbox below is a display control within All,
+rather than another occurrence-analysis selector.
 
 ### Heritage Types
 
@@ -120,6 +156,10 @@ clusters.
 - `0` disables this filter.
 - Applied **last** in filtering order.
 - Ordinal rows are removed when this filter is active.
+- Scores use complete, unrounded prevalence vectors for the selected
+  clusters. Rows with unavailable scores are omitted; true zero-SD rows
+  can fill remaining places. Domain, abstraction level and selected
+  occurrence distinguish rows with a shared concept ID.
 
 ### Divergence Cluster Scope
 
@@ -127,6 +167,9 @@ Optional cluster subset used by Top N by SD ranking.
 
 - Empty = all clusters.
 - Select at least two clusters for scoped divergence ranking.
+- Fewer than two valid selected clusters falls back to all available
+  clusters. Click **Apply Filters** to apply a changed scope or Top N
+  value.
 
 ### Clusters
 
@@ -145,6 +188,10 @@ Controls whether clustering uses:
 
 Only relevant in patient mode; visually disabled in summary mode.
 
+The **Cluster view** selector above the tabs chooses All or one existing
+cluster for Dashboard and Trajectories. It changes the displayed group
+immediately; it does not change the cluster count or refit the model.
+
 ## Override and precedence rules
 
 1.  **Apply Filters** overrides manual table visibility edits by
@@ -153,17 +200,21 @@ Only relevant in patient mode; visually disabled in summary mode.
     additional manual curation.
 3.  **Cluster count change alone does nothing** until a clustering
     commit action occurs.
-4.  **Top N by SD** is applied after other filters and can further
-    shrink the visible concept set.
+4.  **Top N by SD** is applied after other filters for **Apply Filters**
+    and **Apply Filters to Selection**; manual **Apply Table Selection**
+    retains the exact checks.
 5.  **Cluster Prevalence (%)** applies only for a specific selected
-    cluster view.
+    cluster view when applying criteria.
 
 ## Mode-specific behavior
 
 ### Patient mode
 
 - `Recluster` is enabled.
-- Cluster assignments and summaries are recomputed live.
+- An initial saved-study load can fit a model. Later patient-model
+  changes require **Recluster**.
+- Merges preserve known assignments and refresh their summaries; they do
+  not save or refit automatically.
 - Clustering scope (`All concepts` vs `Active concepts only`) is active.
 
 ### Summary mode
@@ -171,6 +222,15 @@ Only relevant in patient mode; visually disabled in summary mode.
 - `Recluster` is disabled.
 - Precomputed clustering artifacts are used.
 - Selected cluster count is applied on **Apply Filters**.
+
+Summary files are prepared explicitly with
+[`precomputeSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/precomputeSummary.md)
+in R. Selecting a summary view reads those aggregates; it does not
+repeat patient-level precomputation. Patient startup, in-memory merging,
+explicit Save and summary generation are separate operations with
+different costs. The [mode
+guide](https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.md)
+gives a scoped initial-load example.
 
 ## Recommended operating sequence
 
