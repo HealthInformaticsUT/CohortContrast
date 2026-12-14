@@ -16,167 +16,109 @@ knitr::opts_chunk$set(
 
 ## Introduction
 
-CohortContrast Viewer supports two data modes:
+The **Mode** column in **Studies** tells you what you have opened:
 
-- **Patient**: uses patient-level parquet files (for example `data_patients.parquet`).
-- **Summary**: uses precomputed aggregate parquet files (for example `concept_summaries.parquet`).
+| Mode | What it contains | What you can do |
+|---|---|---|
+| **Patient** | Individual patient events | Explore results and merge concepts. |
+| **Summary** | Precomputed counts, timings and other aggregates | Explore and share results; concept merging is disabled. |
 
-In the **Studies** table, the `Mode` column shows this in one word: `Patient` or `Summary`.
+Select a study to open it. To change between patient and summary data, choose
+a different study. The bundled examples are `lc500` (patient) and `lc500s`
+(summary). See [Opening the Viewer](a02_interface.html#introduction) for the R
+command.
 
 ![Study selection with mode column](../man/figures/a02_study_selection.png)
 
 ## How each mode is produced
 
-- **Patient mode**: produced directly by `CohortContrast(..., createOutputFiles = TRUE)`.
-- **Summary mode**: produced by `precomputeSummary(studyPath = ..., outputPath = ...)`.
+Patient studies are saved from an analysis with `saveCohortContrastStudy()` or
+`createOutputFiles = TRUE`. To make a separate aggregate copy, run
+`precomputeSummary()` on a saved patient study:
 
-The bundled example studies include one patient-mode study and one summary-mode study:
+```{r, eval=FALSE}
+studyDir <- file.path(getwd(), "results")
 
-```{r}
-patientStudyPath <- system.file("example", "st", "lc500", package = "CohortContrast")
-summaryStudyPath <- system.file("example", "st", "lc500s", package = "CohortContrast")
-
-data.frame(
-  study = c("lc500", "lc500s"),
-  mode = c(
-    CohortContrast::checkDataMode(patientStudyPath)$mode,
-    CohortContrast::checkDataMode(summaryStudyPath)$mode
-  )
-)
-```
-
-This mirrors the distinction shown in the Viewer study-selection table.
-
-```{r, include = TRUE, eval=FALSE, echo=TRUE}
-summary_result <- CohortContrast::precomputeSummary(
-  studyPath = file.path(getwd(), "studies", "LungCancer_1Y"),
-  outputPath = file.path(getwd(), "studies", "LungCancer_1Y_summary"),
+CohortContrast::precomputeSummary(
+  studyPath = file.path(studyDir, "my_study"),
+  outputPath = file.path(studyDir, "my_study_summary"),
   clusterKValues = c(2, 3, 4, 5),
   minCellCount = 5
 )
 
-# Open viewer and load the summary study
-CohortContrast::runCohortContrastViewer(
-  dataDir = file.path(getwd(), "studies")
-)
+CohortContrast::runCohortContrastViewer(dataDir = studyDir, openBrowser = FALSE)
 ```
 
-`precomputeSummary()` is an explicit R operation that fits the requested
-precomputed cluster models and writes aggregate files to `outputPath`. Its CPU,
-memory and storage costs depend on the comparisons, occurrence views, cluster
-counts and requested summary tables. It does not run automatically when the
-Viewer opens or a merge finishes. To share an edited working study as aggregates,
-first save a patient-study copy, then precompute a separate summary folder from
-that copy.
+Replace these paths with your saved study and a separate output folder. Summary
+generation can take time and runs only when you request it. It does not happen
+automatically when you open the Viewer or finish a merge.
 
 ## What is different in the UI
 
-- **Mappings merge actions**:
-  - Patient: available (`Manual Merge`, `Hierarchy Suggestions`, `Correlation Suggestions`).
-  - Summary: disabled (history is still visible).
-- **Clustering updates**:
-  - Patient: opening a saved view can fit an initial model; `Recluster` explicitly fits a new model.
-  - Summary: clustering uses precomputed artefacts for selected `k` when filters are applied.
-- **Data granularity**:
-  - Patient: row-level patient events are available.
-  - Summary: only aggregate summaries are available.
+In **Patient** mode, opening a saved view can fit its initial clusters.
+**Recluster** fits a new model when you request one. Display filters and table
+selection do not refit the model.
+
+In **Summary** mode, the Viewer loads existing cluster results. Choose an
+available cluster count and click **Apply Filters** to use it. **Recluster** and
+concept merging are disabled because aggregates cannot recover individual
+patient events or the overlap needed for a merge. Mapping history remains
+available.
 
 ### Initial loading and working edits
 
-Loading an original or newly saved patient view reads its records, prepares the
-concept table and, when enough eligible concepts are available, fits its initial
-cluster model. These stages can take time on a large study. Applying display
-filters or changing the cluster view does not fit another patient model.
+Patient merges preserve known cluster assignments and update their concept
+summaries. All named comparisons and available occurrence views remain part of
+the edited study. If a working view has no previous assignments, choose
+**Recluster** to create them.
 
-A patient merge updates an unsaved working study in RAM. It refreshes concept
-statistics and cluster summaries while retaining existing patient assignments
-and labels for each known comparison and occurrence view. A working view without
-earlier assignments asks for **Recluster**; it does not borrow another view's
-model or fit one automatically. The previous silhouette describes the original
-fit, not a new fit after the merge.
-
-Original saved views may be read from the Viewer cache. That cache is separate
-from working edits and is not a backup for them. Only **Save Study State Copy**
-writes the complete edited study. Save before stopping the Viewer, then generate
-new aggregates separately if needed. The [Mappings guide](a06_mappings_tab.html)
-describes live stage and elapsed-time feedback, cancellation, deadlines and
-recovery after a failed request.
-
-### Measured initial-load example
-
-During 1.1.0 pre-release verification, one headless Viewer check on the same
-workstation and configuration reduced the initial All-view workflow from
-496 seconds to 113 seconds. The named patient study had 5,000 target and 5,000
-control members. The reported view was the self comparison, with the complete
-6,831-row main-and-ordinal concept table, the same 180-feature clustering matrix,
-two clusters and three concept rows plotted. Its matched comparison intentionally retained a 3,750-member target
-subset; this was a comparison definition, not patient sampling for speed.
-
-Table preparation changed from about 237 to 36 seconds, and initial cluster
-preparation from 192 to 30 seconds. These stages include preparation and summary
-work, rather than only the fitting algorithm. The check matched the complete
-feature table, clustering input matrix, assignments and ordered cluster
-summaries before and after the optimization. All patients and retained records
-remained in the calculations.
-
-These are observed timings for one before/after workflow, not a runtime promise
-or a measurement of `precomputeSummary()` or Save. Hardware, memory pressure,
-cache state, event counts, concept counts and clustering settings affect waiting
-time.
+A merge does not save your changes. Use **Save Study State Copy** to write the
+complete edited study to a new folder before stopping the Viewer. To update a
+summary study, generate it again from that saved patient copy. The
+[Mappings guide](a06_mappings_tab.html) explains progress, cancellation and saving.
 
 ## Shared analysis and display controls
 
-The global **Occurrences** selector in the sidebar controls the analysis,
-tables, plots and exports. The concepts table omits test-result and p-value
-columns. Its **Occurrence** column
-filter accepts `All` or a number from 1 to 10, ignoring letter case and spaces
-around the value. Its default exact match keeps `1` separate from `10`.
+Use **Comparison** to choose a named comparator and **Occurrences** to select
+All or an available occurrence from 1 to 10. Both modes show one selected view
+at a time, and its table, plots and exports stay together. Occurrences refer to
+the records retained in the study, not first-ever clinical history. Older
+summaries may offer fewer views; recreate them from patient data when you need
+additional results.
 
-In Demographics, **Ordinal Progression** compares all available occurrence
-ranks for a chosen concept in the selected comparison. It shows the same
-progression while the sidebar selects All, first or a later occurrence. The
-other demographic panels continue to describe the selected occurrence view.
-The concept search distinguishes domains and abstraction levels when IDs are
-shared. If a legacy folder contains only one projected occurrence, that is the
-only rank available until the study is re-exported from retained patient data.
-The **Ordinal Sex Progression** chart shows male and female percentage lines
-without confidence interval bars.
-The Viewer header omits internal study/comparison/occurrence paths; the sidebar
-provides the study, comparator and occurrence selections.
+The concept table's **Occurrence** filter accepts `All` or a number. Matching is
+case-insensitive and exact, so `1` does not match `10`. Use **Heritage Type** and
+**Level** to distinguish rows with a shared concept ID.
 
-Missing or withheld metrics display `NA`; a recorded zero displays zero.
-With `minCellCount = 5`, statistical fields can be withheld when an exposed or
-unexposed group in either cohort contains one to four patients. A timing
-summary can remain available while those comparison statistics are withheld.
-Unavailable enrichment is not evidence of high enrichment.
+Demographics' **Ordinal Progression** shows all available ranks for the chosen
+concept and comparison, even when the sidebar selects one occurrence. Other
+demographic panels follow the selected view. See
+[Demographics](a08_demographics_tab.html) for the charts and intervals.
 
-New summary exports store 95% confidence intervals for male proportion using
-distinct contributing patients with recorded gender and the same normal
-approximation as patient mode. Intervals require at least
-`max(minCellCount, 5)` actual contributors. They are used in figures, cluster
-overlays and TSV exports. Existing summaries without these stored bounds keep
-their point estimates; re-export them from the saved patient study to add the
-intervals. Rounded prevalence counts and counts of available ages cannot
-reconstruct the missing gender-specific support.
+### Missing and withheld values
+
+`NA` is not zero. A value may be unavailable because it was not computed or
+saved, or it may be withheld under the study's small-group rules. A displayed
+zero is a recorded zero. Timing can be available even when comparison statistics
+are withheld.
+
+Pair timing always requires at least **five actual patients**, even if
+`minCellCount` is zero or one. Some pair summaries require more support. Counts
+rounded for disclosure do not establish that support. Lowering a display filter
+does not reveal withheld values or reconstruct a missing result.
 
 ### Demographics minimum-patient filter
 
-The minimum-patient slider ranges from zero to the current target population or
-the selected cluster's population at the active cluster count, in steps of one.
-Zero applies no additional minimum. Initially, the automatic minimum is 5% of
-that population, rounded up. It follows population changes until you adjust it.
+The slider runs from zero to the selected population size. Zero adds no minimum;
+the initial choice is 5% of that population, rounded up. After you adjust it,
+the study remembers your request for the browser session. A smaller view clamps
+the value temporarily, and a larger view restores it.
 
-Each study remembers your requested minimum for the browser session across
-comparison, occurrence, tab and page reloads. A smaller view temporarily clamps
-the value; returning to a larger view restores your request. For example, a
-requested minimum of 50 becomes 20 in a 20-person cluster and returns to 50
-when you return to the 120-person target population.
-
-Summary mode uses only released population counts. An unavailable population
-size disables the control at zero; counts are not reconstructed from concept or
-age statistics. Lowering the slider does not reveal missing or withheld values.
+Summary mode uses only released population counts. If the population size is
+unavailable, the slider is disabled. Lowering it does not change disclosure rules.
 
 ## Recommended usage
 
-- Use **Patient** mode for interactive concept curation and merge decisions.
-- Use **Summary** mode for faster sharing and reproducible visualization of precomputed results.
+Use **Patient** mode when reviewing and combining concepts. Use **Summary** mode
+when browsing or sharing precomputed results. Keep the saved patient study if
+you may need new merges, occurrence views or summary exports later.
