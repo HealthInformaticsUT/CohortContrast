@@ -1,5 +1,27 @@
 # Article Case Study Generation
 
+## Historical outputs: CohortContrast 1.0.0
+
+The published outputs described here were generated with
+**CohortContrast 1.0.0**. The code below retains the original 1.0.0
+workflow. For reproduction, use the [original versioned
+script](https://github.com/HealthInformaticsUT/CohortContrast/blob/70fd95b0d6b6a586e95ec93005ce8ee801238609/vignettes/a13_article_case_studies.Rmd)
+and the package versions listed below.
+
+Use a separate R session and library to retain your current 1.1.0
+installation. With `remotes` already installed:
+
+``` r
+
+historicalLibrary <- file.path(path.expand("~"), "R", "CohortContrast-1.0.0")
+dir.create(historicalLibrary, recursive = TRUE, showWarnings = FALSE)
+remotes::install_version(
+  "CohortContrast", version = "1.0.0", repos = "https://cran.r-project.org",
+  lib = historicalLibrary, upgrade = "never"
+)
+library(CohortContrast, lib.loc = historicalLibrary)
+```
+
 ## Goal
 
 This vignette documents the code used to generate the article-style
@@ -332,12 +354,12 @@ runArticleCase <- function(cdm, jsonDir, studyName, summaryRoot, scratchRoot) {
     targetTable = targetTable,
     controlTable = controlTable,
     pathToResults = scratchRoot,
-    minEnrichmentRatio = 1,
+    prevalenceCutOff = 1,
     getSourceData = FALSE,
     runChi2YTests = TRUE,
     runLogitTests = TRUE,
     createOutputFiles = FALSE,
-    studyName = studyName,
+    complName = studyName,
     runRemoveTemporalBias = TRUE,
     removeTemporalBiasArgs = list(
       removeIdentified = TRUE
@@ -360,7 +382,7 @@ runArticleCase <- function(cdm, jsonDir, studyName, summaryRoot, scratchRoot) {
   # Keep only the concepts that survived the statistical and post-processing
   # pipeline, then write one temporary patient-mode study folder.
   result <- trimFinalStudy(result)
-  CohortContrast::saveCohortContrastStudy(result, file.path(scratchRoot, studyName))
+  CohortContrast:::saveResult(result, scratchRoot)
 
   # Create the summary-mode study from the temporary patient-mode study.
   CohortContrast::precomputeSummary(

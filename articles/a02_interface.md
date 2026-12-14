@@ -2,16 +2,8 @@
 
 ## Introduction
 
-This guide describes the Viewer in CohortContrast 1.1.0 or later. Check
-`packageVersion("CohortContrast")`; see
-[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html#installation)
-for released and candidate installation options.
-
-After saving a patient study with
-[`saveCohortContrastStudy()`](https://healthinformaticsut.github.io/CohortContrast/reference/saveCohortContrastStudy.md)
-or `createOutputFiles = TRUE`, or exporting aggregates with
-[`precomputeSummary()`](https://healthinformaticsut.github.io/CohortContrast/reference/precomputeSummary.md),
-launch the Viewer on the directory containing the study folders:
+Open the Viewer from R, then choose a study in the **Studies** panel.
+This example opens the bundled patient and summary studies:
 
 ``` r
 
@@ -23,133 +15,90 @@ CohortContrast::runCohortContrastViewer(
 )
 ```
 
-Open the printed local URL when ready. Python is required; configure and
-check the environment as described in
-[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md).
-Use
-[`stopCohortContrastViewer()`](https://healthinformaticsut.github.io/CohortContrast/reference/stopCohortContrastViewer.md)
-to stop the background process.
-
-The bundled example studies include both patient-level and summary-mode
-outputs:
-
-``` r
-
-patientStudyPath <- system.file("example", "st", "lc500", package = "CohortContrast")
-summaryStudyPath <- system.file("example", "st", "lc500s", package = "CohortContrast")
-
-# Check which mode the Viewer would detect for each bundled study.
-data.frame(
-  study = c("lc500", "lc500s"),
-  mode = c(
-    CohortContrast::checkDataMode(patientStudyPath)$mode,
-    CohortContrast::checkDataMode(summaryStudyPath)$mode
-  )
-)
-#>    study    mode
-#> 1  lc500 patient
-#> 2 lc500s summary
-```
-
-This mirrors the mode badge shown in the Viewer after a study is
-selected.
+Open the local URL printed in R. To use your own results, set `dataDir`
+to the folder containing your study folders. See
+[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md)
+if the Python environment is not ready. Call
+[`CohortContrast::stopCohortContrastViewer()`](https://healthinformaticsut.github.io/CohortContrast/reference/stopCohortContrastViewer.md)
+when finished.
 
 ## Select a study and mode
 
-Use the **Studies** panel to pick a study. The badge next to the title
-confirms whether the data is loaded in **Patient Level Data** mode or
-**Summary Mode**.
+Choose `lc500` to try patient data or `lc500s` to try aggregate
+summaries. The **Mode** column and badge show which type you opened.
+Patient studies support concept merges; summary studies are read-only.
 
-For a named study, **Comparison** selects its saved comparator analysis.
-The global **Occurrences** selector chooses All or an available numbered
-view from 1 through 10. These choices select the populations, statistics
-and timing view together. See [iterative
-comparisons](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md)
-for the R workflow and the meaning of retained occurrences.
+For studies with named analyses, use **Comparison** to choose a
+comparator. **Occurrences** selects All retained records or an available
+occurrence from 1 to 10. The table, plots and exports follow these
+choices together. You view one comparison and occurrence selection at a
+time.
 
 ![Studies panel and data mode
 badge](../reference/figures/a02_study_selection.png)
 
 Studies panel and data mode badge
 
-The concept table keeps domain and abstraction level separate, including
-when they share a concept ID. Use the **Heritage Type** and **Level**
-columns to distinguish and filter these rows in patient and summary
-modes.
+Use **Heritage Type** and **Level** to distinguish concepts that share
+an ID but belong to different domains or abstraction levels. The [mode
+guide](https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.md)
+explains patient and summary data; [iterative
+comparisons](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md)
+explains the R workflow.
 
 ## Main workflow in the UI
 
-Recommended order:
-
-1.  Select study and confirm data mode.
-2.  Set filters in the sidebar and click **Apply Filters**.
-3.  Review the composite chart and table in **Dashboard**.
-4.  Optionally refine visibility using the table **Show** column and
-    click **Apply Table Selection**.
-5.  Inspect **Trajectories**, **Overlap**, and **Demographics**.
-6.  Use **Mappings** to merge patient concepts in a private draft,
-    review history, then save a new study copy.
+1.  Select a study, comparison and occurrence view, then wait for the
+    table and plot.
+2.  Set sidebar criteria and click **Apply Filters**.
+3.  Review the chart and concept table in **Dashboard**.
+4.  To choose rows manually, edit **Show** and click **Apply Table
+    Selection**. **Apply Filters to Selection** instead keeps only
+    checked rows that pass the sidebar criteria.
+5.  Explore **Trajectories**, **Overlap** and **Demographics**.
+6.  In patient mode, use **Mappings** if you want to combine concepts.
+    Choose **Save Study State Copy** to keep those changes in a new
+    study folder.
 
 ## Tabs
 
-- **Dashboard**: central composite view with enrichment/prevalence,
-  time-to-event, age, sex, and cluster prevalence columns.
-- **Trajectories**: concept ordering shifts across clusters.
-- **Overlap**: concept co-occurrence matrix and pairwise relationship
-  table.
-- **Demographics**: cohort, cluster, and concept-level age/sex
-  summaries.
-- **Mappings**: patient-level merges through R, private drafts and
-  mapping history; summaries remain read-only.
-- **Help**: in-app methods and control reference.
+- [**Dashboard**](https://healthinformaticsut.github.io/CohortContrast/articles/a03_dashboard_composite.md):
+  timing, prevalence, enrichment and cluster comparisons, with optional
+  demographic columns.
+- [**Trajectories**](https://healthinformaticsut.github.io/CohortContrast/articles/a04_trajectories_tab.md):
+  compare concept ordering across clusters.
+- [**Overlap**](https://healthinformaticsut.github.io/CohortContrast/articles/a05_overlap_tab.md):
+  explore which concepts occur together.
+- [**Demographics**](https://healthinformaticsut.github.io/CohortContrast/articles/a08_demographics_tab.md):
+  inspect age and sex summaries for the cohort, clusters and concepts.
+- [**Mappings**](https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.md):
+  merge patient concepts and review mapping history.
+- **Help**: explanations of controls and methods inside the Viewer.
 
-See also:
-
-- [Dashboard Composite
-  Plot](https://healthinformaticsut.github.io/CohortContrast/articles/a03_dashboard_composite.html)
-- [Trajectories
-  Tab](https://healthinformaticsut.github.io/CohortContrast/articles/a04_trajectories_tab.html)
-- [Overlap
-  Tab](https://healthinformaticsut.github.io/CohortContrast/articles/a05_overlap_tab.html)
-- [Mappings
-  Tab](https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.html)
-- [Patient vs Summary
-  Mode](https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.html)
-- [Demographics
-  Tab](https://healthinformaticsut.github.io/CohortContrast/articles/a08_demographics_tab.html)
-- [Sidepanel Filters and
-  Controls](https://healthinformaticsut.github.io/CohortContrast/articles/a09_sidepanel_controls.html)
-- [Air-gapped Server
-  Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.html)
+See [Sidepanel Filters and
+Controls](https://healthinformaticsut.github.io/CohortContrast/articles/a09_sidepanel_controls.md)
+for filter behavior, or [Air-gapped Server
+Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.md)
+for a server installation.
 
 ## Mappings overview
 
-In patient mode, the **Mappings** tab includes:
+Select at least two concepts from the same domain and level, click
+**Merge Selected Concepts**, review the destination ID and name, then
+choose **Apply Merge**. Hierarchy and correlation suggestions offer
+other candidates to review. Patient merging requires the matching R
+backend; summary studies remain read-only.
 
-- **Manual candidates**: select concepts in the same domain and level,
-  review the merge form, then apply it to a private study draft.
-- **Hierarchy Suggestions**: tune parameters and click **Update
-  Hierarchy Suggestions** to review candidates.
-- **Correlation Suggestions**: tune parameters and click **Update
-  Correlation Suggestions** to review candidates.
-- **Mapping History**: audited list of applied mappings.
+A merge updates all named comparisons and available occurrence views. It
+keeps existing patient cluster assignments and refreshes their concept
+summaries. It does not refit clusters or save a study folder. Opening a
+saved patient view can fit its initial model; fitting again uses
+**Recluster**. If an edited view has no previous assignments, it asks
+you to use **Recluster**.
 
-The R backend applies patient-level merges to retained canonical records
-and refreshes all comparators and occurrence views. Working edits stay
-in the Viewer process’s memory; a merge does not automatically write a
-study copy. The original study is unchanged. Existing cluster
-assignments are preserved while their concept summaries are refreshed;
-mapping does not fit new clusters.
-
-**Save Study State Copy** explicitly writes a complete new folder and
-can take longer than an in-memory merge. A relative folder name is
-resolved alongside the original study. Save before stopping or
-restarting the Viewer. Unsaved inactive drafts may be removed after
-three hours; an active browser keeps its session alive. Summary mode and
-unavailable R backends remain read-only. See
+Choose **Save Study State Copy** and a new folder name to keep the
+edited study, including its comparisons, occurrence views and history.
+The original study is unchanged. Save before stopping or restarting the
+Viewer: unsaved edits are not kept when it stops. See
 [Mappings](https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.md)
-for operation feedback, mapping history and saving. You can also use
-[`applyConceptMapping()`](https://healthinformaticsut.github.io/CohortContrast/reference/applyConceptMapping.md)
-and
-[`saveCohortContrastStudy()`](https://healthinformaticsut.github.io/CohortContrast/reference/saveCohortContrastStudy.md)
-directly in R.
+for progress messages, cancellation and saving.

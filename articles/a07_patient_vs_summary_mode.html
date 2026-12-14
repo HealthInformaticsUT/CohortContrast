@@ -86,18 +86,36 @@
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
-<p>CohortContrast Viewer supports two data modes:</p>
-<ul>
-<li>
-<strong>Patient</strong>: uses patient-level parquet files (for
-example <code>data_patients.parquet</code>).</li>
-<li>
-<strong>Summary</strong>: uses precomputed aggregate parquet files
-(for example <code>concept_summaries.parquet</code>).</li>
-</ul>
-<p>In the <strong>Studies</strong> table, the <code>Mode</code> column
-shows this in one word: <code>Patient</code> or
-<code>Summary</code>.</p>
+<p>The <strong>Mode</strong> column in <strong>Studies</strong> tells
+you what you have opened:</p>
+<table class="table">
+<colgroup>
+<col width="33%">
+<col width="33%">
+<col width="33%">
+</colgroup>
+<thead><tr class="header">
+<th>Mode</th>
+<th>What it contains</th>
+<th>What you can do</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td><strong>Patient</strong></td>
+<td>Individual patient events</td>
+<td>Explore results and merge concepts.</td>
+</tr>
+<tr class="even">
+<td><strong>Summary</strong></td>
+<td>Precomputed counts, timings and other aggregates</td>
+<td>Explore and share results; concept merging is disabled.</td>
+</tr>
+</tbody>
+</table>
+<p>Select a study to open it. To change between patient and summary
+data, choose a different study. The bundled examples are
+<code>lc500</code> (patient) and <code>lc500s</code> (summary). See <a href="a02_interface.html#introduction">Opening the Viewer</a> for the R
+command.</p>
 <div class="float">
 <img src="../reference/figures/a02_study_selection.png" alt="Study selection with mode column"><div class="figcaption">Study selection with mode column</div>
 </div>
@@ -105,196 +123,106 @@ shows this in one word: <code>Patient</code> or
 <div class="section level2">
 <h2 id="how-each-mode-is-produced">How each mode is produced<a class="anchor" aria-label="anchor" href="#how-each-mode-is-produced"></a>
 </h2>
-<ul>
-<li>
-<strong>Patient mode</strong>: produced directly by
-<code>CohortContrast(..., createOutputFiles = TRUE)</code>.</li>
-<li>
-<strong>Summary mode</strong>: produced by
-<code>precomputeSummary(studyPath = ..., outputPath = ...)</code>.</li>
-</ul>
-<p>The bundled example studies include one patient-mode study and one
-summary-mode study:</p>
+<p>Patient studies are saved from an analysis with
+<code><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy()</a></code> or
+<code>createOutputFiles = TRUE</code>. To make a separate aggregate
+copy, run <code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code> on a saved patient study:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">patientStudyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, <span class="st">"lc500"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span><span class="va">summaryStudyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, <span class="st">"lc500s"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
+<code class="sourceCode R"><span><span class="va">studyDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"results"</span><span class="op">)</span></span>
 <span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span></span>
-<span>  study <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"lc500"</span>, <span class="st">"lc500s"</span><span class="op">)</span>,</span>
-<span>  mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span></span>
-<span>    <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/checkDataMode.html">checkDataMode</a></span><span class="op">(</span><span class="va">patientStudyPath</span><span class="op">)</span><span class="op">$</span><span class="va">mode</span>,</span>
-<span>    <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/checkDataMode.html">checkDataMode</a></span><span class="op">(</span><span class="va">summaryStudyPath</span><span class="op">)</span><span class="op">$</span><span class="va">mode</span></span>
-<span>  <span class="op">)</span></span>
-<span><span class="op">)</span></span>
-<span><span class="co">#&gt;    study    mode</span></span>
-<span><span class="co">#&gt; 1  lc500 patient</span></span>
-<span><span class="co">#&gt; 2 lc500s summary</span></span></code></pre></div>
-<p>This mirrors the distinction shown in the Viewer study-selection
-table.</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">summary_result</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
-<span>  studyPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"studies"</span>, <span class="st">"LungCancer_1Y"</span><span class="op">)</span>,</span>
-<span>  outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"studies"</span>, <span class="st">"LungCancer_1Y_summary"</span><span class="op">)</span>,</span>
+<span><span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
+<span>  studyPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">studyDir</span>, <span class="st">"my_study"</span><span class="op">)</span>,</span>
+<span>  outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">studyDir</span>, <span class="st">"my_study_summary"</span><span class="op">)</span>,</span>
 <span>  clusterKValues <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">2</span>, <span class="fl">3</span>, <span class="fl">4</span>, <span class="fl">5</span><span class="op">)</span>,</span>
 <span>  minCellCount <span class="op">=</span> <span class="fl">5</span></span>
 <span><span class="op">)</span></span>
 <span></span>
-<span><span class="co"># Open viewer and load the summary study</span></span>
-<span><span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span></span>
-<span>  dataDir <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"studies"</span><span class="op">)</span></span>
-<span><span class="op">)</span></span></code></pre></div>
-<p><code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code> is an explicit R operation that fits
-the requested precomputed cluster models and writes aggregate files to
-<code>outputPath</code>. Its CPU, memory and storage costs depend on the
-comparisons, occurrence views, cluster counts and requested summary
-tables. It does not run automatically when the Viewer opens or a merge
-finishes. To share an edited working study as aggregates, first save a
-patient-study copy, then precompute a separate summary folder from that
-copy.</p>
+<span><span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span>dataDir <span class="op">=</span> <span class="va">studyDir</span>, openBrowser <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div>
+<p>Replace these paths with your saved study and a separate output
+folder. Summary generation can take time and runs only when you request
+it. It does not happen automatically when you open the Viewer or finish
+a merge.</p>
 </div>
 <div class="section level2">
 <h2 id="what-is-different-in-the-ui">What is different in the UI<a class="anchor" aria-label="anchor" href="#what-is-different-in-the-ui"></a>
 </h2>
-<ul>
-<li>
-<strong>Mappings merge actions</strong>:
-<ul>
-<li>Patient: available (<code>Manual Merge</code>,
-<code>Hierarchy Suggestions</code>,
-<code>Correlation Suggestions</code>).</li>
-<li>Summary: disabled (history is still visible).</li>
-</ul>
-</li>
-<li>
-<strong>Clustering updates</strong>:
-<ul>
-<li>Patient: opening a saved view can fit an initial model;
-<code>Recluster</code> explicitly fits a new model.</li>
-<li>Summary: clustering uses precomputed artefacts for selected
-<code>k</code> when filters are applied.</li>
-</ul>
-</li>
-<li>
-<strong>Data granularity</strong>:
-<ul>
-<li>Patient: row-level patient events are available.</li>
-<li>Summary: only aggregate summaries are available.</li>
-</ul>
-</li>
-</ul>
+<p>In <strong>Patient</strong> mode, opening a saved view can fit its
+initial clusters. <strong>Recluster</strong> fits a new model when you
+request one. Display filters and table selection do not refit the
+model.</p>
+<p>In <strong>Summary</strong> mode, the Viewer loads existing cluster
+results. Choose an available cluster count and click <strong>Apply
+Filters</strong> to use it. <strong>Recluster</strong> and concept
+merging are disabled because aggregates cannot recover individual
+patient events or the overlap needed for a merge. Mapping history
+remains available.</p>
 <div class="section level3">
 <h3 id="initial-loading-and-working-edits">Initial loading and working edits<a class="anchor" aria-label="anchor" href="#initial-loading-and-working-edits"></a>
 </h3>
-<p>Loading an original or newly saved patient view reads its records,
-prepares the concept table and, when enough eligible concepts are
-available, fits its initial cluster model. These stages can take time on
-a large study. Applying display filters or changing the cluster view
-does not fit another patient model.</p>
-<p>A patient merge updates an unsaved working study in RAM. It refreshes
-concept statistics and cluster summaries while retaining existing
-patient assignments and labels for each known comparison and occurrence
-view. A working view without earlier assignments asks for
-<strong>Recluster</strong>; it does not borrow another view’s model or
-fit one automatically. The previous silhouette describes the original
-fit, not a new fit after the merge.</p>
-<p>Original saved views may be read from the Viewer cache. That cache is
-separate from working edits and is not a backup for them. Only
-<strong>Save Study State Copy</strong> writes the complete edited study.
-Save before stopping the Viewer, then generate new aggregates separately
-if needed. The <a href="a06_mappings_tab.html">Mappings guide</a>
-describes live stage and elapsed-time feedback, cancellation, deadlines
-and recovery after a failed request.</p>
-</div>
-<div class="section level3">
-<h3 id="measured-initial-load-example">Measured initial-load example<a class="anchor" aria-label="anchor" href="#measured-initial-load-example"></a>
-</h3>
-<p>During 1.1.0 pre-release verification, one headless Viewer check on
-the same workstation and configuration reduced the initial All-view
-workflow from 496 seconds to 113 seconds. The named patient study had
-5,000 target and 5,000 control members. The reported view was the self
-comparison, with the complete 6,831-row main-and-ordinal concept table,
-the same 180-feature clustering matrix, two clusters and three concept
-rows plotted. Its matched comparison intentionally retained a
-3,750-member target subset; this was a comparison definition, not
-patient sampling for speed.</p>
-<p>Table preparation changed from about 237 to 36 seconds, and initial
-cluster preparation from 192 to 30 seconds. These stages include
-preparation and summary work, rather than only the fitting algorithm.
-The check matched the complete feature table, clustering input matrix,
-assignments and ordered cluster summaries before and after the
-optimization. All patients and retained records remained in the
-calculations.</p>
-<p>These are observed timings for one before/after workflow, not a
-runtime promise or a measurement of <code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code> or
-Save. Hardware, memory pressure, cache state, event counts, concept
-counts and clustering settings affect waiting time.</p>
+<p>Patient merges preserve known cluster assignments and update their
+concept summaries. All named comparisons and available occurrence views
+remain part of the edited study. If a working view has no previous
+assignments, choose <strong>Recluster</strong> to create them.</p>
+<p>A merge does not save your changes. Use <strong>Save Study State
+Copy</strong> to write the complete edited study to a new folder before
+stopping the Viewer. To update a summary study, generate it again from
+that saved patient copy. The <a href="a06_mappings_tab.html">Mappings
+guide</a> explains progress, cancellation and saving.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="shared-analysis-and-display-controls">Shared analysis and display controls<a class="anchor" aria-label="anchor" href="#shared-analysis-and-display-controls"></a>
 </h2>
-<p>The global <strong>Occurrences</strong> selector in the sidebar
-controls the analysis, tables, plots and exports. The concepts table
-omits test-result and p-value columns. Its <strong>Occurrence</strong>
-column filter accepts <code>All</code> or a number from 1 to 10,
-ignoring letter case and spaces around the value. Its default exact
-match keeps <code>1</code> separate from <code>10</code>.</p>
-<p>In Demographics, <strong>Ordinal Progression</strong> compares all
-available occurrence ranks for a chosen concept in the selected
-comparison. It shows the same progression while the sidebar selects All,
-first or a later occurrence. The other demographic panels continue to
-describe the selected occurrence view. The concept search distinguishes
-domains and abstraction levels when IDs are shared. If a legacy folder
-contains only one projected occurrence, that is the only rank available
-until the study is re-exported from retained patient data. The
-<strong>Ordinal Sex Progression</strong> chart shows male and female
-percentage lines without confidence interval bars. The Viewer header
-omits internal study/comparison/occurrence paths; the sidebar provides
-the study, comparator and occurrence selections.</p>
-<p>Missing or withheld metrics display <code>NA</code>; a recorded zero
-displays zero. With <code>minCellCount = 5</code>, statistical fields
-can be withheld when an exposed or unexposed group in either cohort
-contains one to four patients. A timing summary can remain available
-while those comparison statistics are withheld. Unavailable enrichment
-is not evidence of high enrichment.</p>
-<p>New summary exports store 95% confidence intervals for male
-proportion using distinct contributing patients with recorded gender and
-the same normal approximation as patient mode. Intervals require at
-least <code>max(minCellCount, 5)</code> actual contributors. They are
-used in figures, cluster overlays and TSV exports. Existing summaries
-without these stored bounds keep their point estimates; re-export them
-from the saved patient study to add the intervals. Rounded prevalence
-counts and counts of available ages cannot reconstruct the missing
-gender-specific support.</p>
+<p>Use <strong>Comparison</strong> to choose a named comparator and
+<strong>Occurrences</strong> to select All or an available occurrence
+from 1 to 10. Both modes show one selected view at a time, and its
+table, plots and exports stay together. Occurrences refer to the records
+retained in the study, not first-ever clinical history. Older summaries
+may offer fewer views; recreate them from patient data when you need
+additional results.</p>
+<p>The concept table’s <strong>Occurrence</strong> filter accepts
+<code>All</code> or a number. Matching is case-insensitive and exact, so
+<code>1</code> does not match <code>10</code>. Use <strong>Heritage
+Type</strong> and <strong>Level</strong> to distinguish rows with a
+shared concept ID.</p>
+<p>Demographics’ <strong>Ordinal Progression</strong> shows all
+available ranks for the chosen concept and comparison, even when the
+sidebar selects one occurrence. Other demographic panels follow the
+selected view. See <a href="a08_demographics_tab.html">Demographics</a>
+for the charts and intervals.</p>
+<div class="section level3">
+<h3 id="missing-and-withheld-values">Missing and withheld values<a class="anchor" aria-label="anchor" href="#missing-and-withheld-values"></a>
+</h3>
+<p><code>NA</code> is not zero. A value may be unavailable because it
+was not computed or saved, or it may be withheld under the study’s
+small-group rules. A displayed zero is a recorded zero. Timing can be
+available even when comparison statistics are withheld.</p>
+<p>Pair timing always requires at least <strong>five actual
+patients</strong>, even if <code>minCellCount</code> is zero or one.
+Some pair summaries require more support. Counts rounded for disclosure
+do not establish that support. Lowering a display filter does not reveal
+withheld values or reconstruct a missing result.</p>
+</div>
 <div class="section level3">
 <h3 id="demographics-minimum-patient-filter">Demographics minimum-patient filter<a class="anchor" aria-label="anchor" href="#demographics-minimum-patient-filter"></a>
 </h3>
-<p>The minimum-patient slider ranges from zero to the current target
-population or the selected cluster’s population at the active cluster
-count, in steps of one. Zero applies no additional minimum. Initially,
-the automatic minimum is 5% of that population, rounded up. It follows
-population changes until you adjust it.</p>
-<p>Each study remembers your requested minimum for the browser session
-across comparison, occurrence, tab and page reloads. A smaller view
-temporarily clamps the value; returning to a larger view restores your
-request. For example, a requested minimum of 50 becomes 20 in a
-20-person cluster and returns to 50 when you return to the 120-person
-target population.</p>
-<p>Summary mode uses only released population counts. An unavailable
-population size disables the control at zero; counts are not
-reconstructed from concept or age statistics. Lowering the slider does
-not reveal missing or withheld values.</p>
+<p>The slider runs from zero to the selected population size. Zero adds
+no minimum; the initial choice is 5% of that population, rounded up.
+After you adjust it, the study remembers your request for the browser
+session. A smaller view clamps the value temporarily, and a larger view
+restores it.</p>
+<p>Summary mode uses only released population counts. If the population
+size is unavailable, the slider is disabled. Lowering it does not change
+disclosure rules.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="recommended-usage">Recommended usage<a class="anchor" aria-label="anchor" href="#recommended-usage"></a>
 </h2>
-<ul>
-<li>Use <strong>Patient</strong> mode for interactive concept curation
-and merge decisions.</li>
-<li>Use <strong>Summary</strong> mode for faster sharing and
-reproducible visualization of precomputed results.</li>
-</ul>
+<p>Use <strong>Patient</strong> mode when reviewing and combining
+concepts. Use <strong>Summary</strong> mode when browsing or sharing
+precomputed results. Keep the saved patient study if you may need new
+merges, occurrence views or summary exports later.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

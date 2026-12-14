@@ -86,14 +86,9 @@
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
-<p>This guide describes the Viewer in CohortContrast 1.1.0 or later.
-Check <code>packageVersion("CohortContrast")</code>; see <a href="a00_introduction.html#installation">Setup</a> for released and
-candidate installation options.</p>
-<p>After saving a patient study with
-<code><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy()</a></code> or
-<code>createOutputFiles = TRUE</code>, or exporting aggregates with
-<code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code>, launch the Viewer on the directory
-containing the study folders:</p>
+<p>Open the Viewer from R, then choose a study in the
+<strong>Studies</strong> panel. This example opens the bundled patient
+and summary studies:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">exampleDataDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span>, mustWork <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
 <span></span>
@@ -101,66 +96,50 @@ containing the study folders:</p>
 <span>  dataDir <span class="op">=</span> <span class="va">exampleDataDir</span>,</span>
 <span>  openBrowser <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
-<p>Open the printed local URL when ready. Python is required; configure
-and check the environment as described in <a href="a00_introduction.html">Setup</a>. Use
-<code><a href="../reference/stopCohortContrastViewer.html">stopCohortContrastViewer()</a></code> to stop the background
-process.</p>
-<p>The bundled example studies include both patient-level and
-summary-mode outputs:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">patientStudyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, <span class="st">"lc500"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span><span class="va">summaryStudyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, <span class="st">"lc500s"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span></span>
-<span><span class="co"># Check which mode the Viewer would detect for each bundled study.</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span></span>
-<span>  study <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"lc500"</span>, <span class="st">"lc500s"</span><span class="op">)</span>,</span>
-<span>  mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span></span>
-<span>    <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/checkDataMode.html">checkDataMode</a></span><span class="op">(</span><span class="va">patientStudyPath</span><span class="op">)</span><span class="op">$</span><span class="va">mode</span>,</span>
-<span>    <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/checkDataMode.html">checkDataMode</a></span><span class="op">(</span><span class="va">summaryStudyPath</span><span class="op">)</span><span class="op">$</span><span class="va">mode</span></span>
-<span>  <span class="op">)</span></span>
-<span><span class="op">)</span></span>
-<span><span class="co">#&gt;    study    mode</span></span>
-<span><span class="co">#&gt; 1  lc500 patient</span></span>
-<span><span class="co">#&gt; 2 lc500s summary</span></span></code></pre></div>
-<p>This mirrors the mode badge shown in the Viewer after a study is
-selected.</p>
+<p>Open the local URL printed in R. To use your own results, set
+<code>dataDir</code> to the folder containing your study folders. See <a href="a00_introduction.html">Setup</a> if the Python environment is not
+ready. Call <code><a href="../reference/stopCohortContrastViewer.html">CohortContrast::stopCohortContrastViewer()</a></code> when
+finished.</p>
 </div>
 <div class="section level2">
 <h2 id="select-a-study-and-mode">Select a study and mode<a class="anchor" aria-label="anchor" href="#select-a-study-and-mode"></a>
 </h2>
-<p>Use the <strong>Studies</strong> panel to pick a study. The badge
-next to the title confirms whether the data is loaded in <strong>Patient
-Level Data</strong> mode or <strong>Summary Mode</strong>.</p>
-<p>For a named study, <strong>Comparison</strong> selects its saved
-comparator analysis. The global <strong>Occurrences</strong> selector
-chooses All or an available numbered view from 1 through 10. These
-choices select the populations, statistics and timing view together. See
-<a href="a15_iterative_comparisons.html">iterative comparisons</a> for
-the R workflow and the meaning of retained occurrences.</p>
+<p>Choose <code>lc500</code> to try patient data or <code>lc500s</code>
+to try aggregate summaries. The <strong>Mode</strong> column and badge
+show which type you opened. Patient studies support concept merges;
+summary studies are read-only.</p>
+<p>For studies with named analyses, use <strong>Comparison</strong> to
+choose a comparator. <strong>Occurrences</strong> selects All retained
+records or an available occurrence from 1 to 10. The table, plots and
+exports follow these choices together. You view one comparison and
+occurrence selection at a time.</p>
 <div class="float">
 <img src="../reference/figures/a02_study_selection.png" alt="Studies panel and data mode badge"><div class="figcaption">Studies panel and data mode badge</div>
 </div>
-<p>The concept table keeps domain and abstraction level separate,
-including when they share a concept ID. Use the <strong>Heritage
-Type</strong> and <strong>Level</strong> columns to distinguish and
-filter these rows in patient and summary modes.</p>
+<p>Use <strong>Heritage Type</strong> and <strong>Level</strong> to
+distinguish concepts that share an ID but belong to different domains or
+abstraction levels. The <a href="a07_patient_vs_summary_mode.html">mode
+guide</a> explains patient and summary data; <a href="a15_iterative_comparisons.html">iterative comparisons</a> explains
+the R workflow.</p>
 </div>
 <div class="section level2">
 <h2 id="main-workflow-in-the-ui">Main workflow in the UI<a class="anchor" aria-label="anchor" href="#main-workflow-in-the-ui"></a>
 </h2>
-<p>Recommended order:</p>
 <ol style="list-style-type: decimal">
-<li>Select study and confirm data mode.</li>
-<li>Set filters in the sidebar and click <strong>Apply
-Filters</strong>.</li>
-<li>Review the composite chart and table in
+<li>Select a study, comparison and occurrence view, then wait for the
+table and plot.</li>
+<li>Set sidebar criteria and click <strong>Apply Filters</strong>.</li>
+<li>Review the chart and concept table in
 <strong>Dashboard</strong>.</li>
-<li>Optionally refine visibility using the table <strong>Show</strong>
-column and click <strong>Apply Table Selection</strong>.</li>
-<li>Inspect <strong>Trajectories</strong>, <strong>Overlap</strong>, and
+<li>To choose rows manually, edit <strong>Show</strong> and click
+<strong>Apply Table Selection</strong>. <strong>Apply Filters to
+Selection</strong> instead keeps only checked rows that pass the sidebar
+criteria.</li>
+<li>Explore <strong>Trajectories</strong>, <strong>Overlap</strong> and
 <strong>Demographics</strong>.</li>
-<li>Use <strong>Mappings</strong> to merge patient concepts in a private
-draft, review history, then save a new study copy.</li>
+<li>In patient mode, use <strong>Mappings</strong> if you want to
+combine concepts. Choose <strong>Save Study State Copy</strong> to keep
+those changes in a new study folder.</li>
 </ol>
 </div>
 <div class="section level2">
@@ -168,79 +147,50 @@ draft, review history, then save a new study copy.</li>
 </h2>
 <ul>
 <li>
-<strong>Dashboard</strong>: central composite view with
-enrichment/prevalence, time-to-event, age, sex, and cluster prevalence
-columns.</li>
+<a href="a03_dashboard_composite.html"><strong>Dashboard</strong></a>:
+timing, prevalence, enrichment and cluster comparisons, with optional
+demographic columns.</li>
 <li>
-<strong>Trajectories</strong>: concept ordering shifts across
-clusters.</li>
+<a href="a04_trajectories_tab.html"><strong>Trajectories</strong></a>:
+compare concept ordering across clusters.</li>
 <li>
-<strong>Overlap</strong>: concept co-occurrence matrix and pairwise
-relationship table.</li>
+<a href="a05_overlap_tab.html"><strong>Overlap</strong></a>: explore
+which concepts occur together.</li>
 <li>
-<strong>Demographics</strong>: cohort, cluster, and concept-level
-age/sex summaries.</li>
+<a href="a08_demographics_tab.html"><strong>Demographics</strong></a>:
+inspect age and sex summaries for the cohort, clusters and
+concepts.</li>
 <li>
-<strong>Mappings</strong>: patient-level merges through R, private
-drafts and mapping history; summaries remain read-only.</li>
+<a href="a06_mappings_tab.html"><strong>Mappings</strong></a>: merge
+patient concepts and review mapping history.</li>
 <li>
-<strong>Help</strong>: in-app methods and control reference.</li>
+<strong>Help</strong>: explanations of controls and methods inside
+the Viewer.</li>
 </ul>
-<p>See also:</p>
-<ul>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a03_dashboard_composite.html">Dashboard
-Composite Plot</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a04_trajectories_tab.html">Trajectories
-Tab</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a05_overlap_tab.html">Overlap
-Tab</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.html">Mappings
-Tab</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.html">Patient
-vs Summary Mode</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a08_demographics_tab.html">Demographics
-Tab</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a09_sidepanel_controls.html">Sidepanel
-Filters and Controls</a></li>
-<li><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.html">Air-gapped
-Server Setup</a></li>
-</ul>
+<p>See <a href="a09_sidepanel_controls.html">Sidepanel Filters and
+Controls</a> for filter behavior, or <a href="a10_air_gapped_server_setup.html">Air-gapped Server Setup</a> for
+a server installation.</p>
 </div>
 <div class="section level2">
 <h2 id="mappings-overview">Mappings overview<a class="anchor" aria-label="anchor" href="#mappings-overview"></a>
 </h2>
-<p>In patient mode, the <strong>Mappings</strong> tab includes:</p>
-<ul>
-<li>
-<strong>Manual candidates</strong>: select concepts in the same
-domain and level, review the merge form, then apply it to a private
-study draft.</li>
-<li>
-<strong>Hierarchy Suggestions</strong>: tune parameters and click
-<strong>Update Hierarchy Suggestions</strong> to review candidates.</li>
-<li>
-<strong>Correlation Suggestions</strong>: tune parameters and click
-<strong>Update Correlation Suggestions</strong> to review
-candidates.</li>
-<li>
-<strong>Mapping History</strong>: audited list of applied
-mappings.</li>
-</ul>
-<p>The R backend applies patient-level merges to retained canonical
-records and refreshes all comparators and occurrence views. Working
-edits stay in the Viewer process’s memory; a merge does not
-automatically write a study copy. The original study is unchanged.
-Existing cluster assignments are preserved while their concept summaries
-are refreshed; mapping does not fit new clusters.</p>
-<p><strong>Save Study State Copy</strong> explicitly writes a complete
-new folder and can take longer than an in-memory merge. A relative
-folder name is resolved alongside the original study. Save before
-stopping or restarting the Viewer. Unsaved inactive drafts may be
-removed after three hours; an active browser keeps its session alive.
-Summary mode and unavailable R backends remain read-only. See <a href="a06_mappings_tab.html">Mappings</a> for operation feedback,
-mapping history and saving. You can also use
-<code><a href="../reference/applyConceptMapping.html">applyConceptMapping()</a></code> and
-<code><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy()</a></code> directly in R.</p>
+<p>Select at least two concepts from the same domain and level, click
+<strong>Merge Selected Concepts</strong>, review the destination ID and
+name, then choose <strong>Apply Merge</strong>. Hierarchy and
+correlation suggestions offer other candidates to review. Patient
+merging requires the matching R backend; summary studies remain
+read-only.</p>
+<p>A merge updates all named comparisons and available occurrence views.
+It keeps existing patient cluster assignments and refreshes their
+concept summaries. It does not refit clusters or save a study folder.
+Opening a saved patient view can fit its initial model; fitting again
+uses <strong>Recluster</strong>. If an edited view has no previous
+assignments, it asks you to use <strong>Recluster</strong>.</p>
+<p>Choose <strong>Save Study State Copy</strong> and a new folder name
+to keep the edited study, including its comparisons, occurrence views
+and history. The original study is unchanged. Save before stopping or
+restarting the Viewer: unsaved edits are not kept when it stops. See <a href="a06_mappings_tab.html">Mappings</a> for progress messages,
+cancellation and saving.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

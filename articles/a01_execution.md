@@ -1,267 +1,142 @@
 # Execution
 
-The modular workflow and new selection arguments below require
-CohortContrast 1.1.0 or later. Run `packageVersion("CohortContrast")`
-and follow the [installation
-guidance](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html#installation)
-if needed.
+This guide uses CohortContrast 1.1.0 or later. Follow
+[Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md)
+to create the database connection and cohort table, or try the bundled
+results below without a database.
 
 ## Try a workflow without a database
 
-The installed demonstration uses `lc500` to exercise named comparisons,
-occurrence views, shared mapping, logged concept removal and save/load.
-Its default path needs only R:
+Load the bundled lung cancer study and inspect its concept statistics:
 
 ``` r
 
 library(CohortContrast)
-source(system.file("example", "release_candidate_demo.R", package = "CohortContrast"))
+exampleDir <- system.file("example", "st", package = "CohortContrast")
+exampleStudy <- loadCohortContrastStudy("lc500", pathToResults = exampleDir)
+print(exampleStudy)
+head(getDataFeatures(exampleStudy))
 ```
 
-It creates a fresh temporary output folder. Python summaries and HTML
-are optional: set `CC_DEMO_PYTHON=true` and `CC_DEMO_PYTHON_PATH` to an
-existing environment before running it. The script does not install
-dependencies, create an environment or open a browser.
-
-### Include HTML and aggregate exports
-
-The bundled quick start loads `lc500`, prints a compact result summary,
-inspects concept statistics, maps two existing concepts, exports an HTML
-plot, saves the mapped study, precomputes aggregate results and reads
-them back into R. Each run uses a fresh folder under
-[`tempdir()`](https://rdrr.io/r/base/tempfile.html) and does not open a
-browser.
-
-Configure Python for the HTML and summary steps, check its dependencies,
-then run the installed quick-start script:
-
-``` r
-
-library(CohortContrast)
-configurePython()
-checkPythonDeps()
-# If the check reports missing or incompatible dependencies:
-# installPythonDeps()
-source(system.file("example", "quick_start.R", package = "CohortContrast"))
-```
-
-The script’s Python and summary steps are not executed while building
-this vignette. The [package home
-page](https://healthinformaticsut.github.io/CohortContrast/index.html#usage)
-also shows the complete code.
+To explore these saved results in the Viewer, use `exampleDir` as
+`dataDir` in the launch example below.
 
 ## Extract once and add named comparisons
 
-Use the `cdm` connection and `targetTable` prepared in
+Prepare the target once, then add a separate analysis for each control
+cohort. Here, **self** compares the target patients with their own
+observed time outside the target window. **matched** compares them with
+age- and sex-matched controls.
+
+This continues the PostgreSQL example in
 [Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md).
-Build comparator cohort tables, then retain one shared target
-extraction:
+`cdm`, `db` and `cdmResultsSchema` come from that connection. Cohort
+`208` must already exist in the results schema’s `cohort` table; replace
+it with your own cohort ID when needed.
 
 ``` r
+
+library(CohortContrast)
+
+targetTable <- cohortFromCohortTable(
+  cdm = cdm, db = db,
+  tableName = "cohort", schemaName = cdmResultsSchema, cohortId = 208
+)
+
+study <- prepareTarget(
+  cdm, targetTable,
+  domainsIncluded = c("Drug", "Condition"),
+  studyName = "my_study"
+)
 
 selfTable <- createControlCohortInverse(cdm, targetTable)
 matchedTable <- createControlCohortMatching(cdm, targetTable, ratio = 3)
 
-study <- prepareTarget(cdm, targetTable, domainsIncluded = c("Drug", "Condition"))
 study <- addComparison(study, "self", controlTable = selfTable, cdm = cdm)
 study <- addComparison(study, "matched", controlTable = matchedTable, cdm = cdm)
-getDataFeatures(study, comparison = c("self", "matched"))
+features <- getDataFeatures(study, comparison = c("self", "matched"))
+head(features)
 ```
 
-Each comparison has its own populations, settings and statistics. The
-names are labels: they do not enable paired or matched-set tests.
-Continue with [Iterative Comparisons and Concept
-Decisions](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md)
-for scoped mappings, global exclusions, occurrence selection and
-save/load.
+Each comparison retains its own populations and statistics. The names
+are labels: they do not enable paired or matched-set tests. The
+package’s existing independent-cohort tests are used for both
+comparisons.
 
-## Executing a database-backed study
+## Save and open the results
 
-[`CohortContrast()`](https://healthinformaticsut.github.io/CohortContrast/reference/CohortContrast.md)
-also runs a complete single-comparator analysis. Prepare the connection,
-`targetTable` and `controlTable` as described in
+Save the complete study, including both comparisons, to a folder under
+`results`:
+
+``` r
+
+resultsDir <- file.path(getwd(), "results")
+studyPath <- saveCohortContrastStudy(study, file.path(resultsDir, "my_study"))
+```
+
+An existing study folder is protected by default. Choose a new folder
+name, or use `overwrite = TRUE` deliberately when replacing it.
+
+With Python configured as described in
 [Setup](https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.md),
-then use the call below.
-
-The chunk below shows what a saved study looks like after execution by
-loading the bundled `lc500` example results:
+launch the Viewer and open the URL printed in the R console:
 
 ``` r
 
-if (requireNamespace("nanoparquet", quietly = TRUE)) {
-  studyDir <- system.file("example", "st", package = "CohortContrast")
-  study <- CohortContrast::loadCohortContrastStudy("lc500", pathToResults = studyDir)
-
-  print(study)
-}
-#> CohortContrast result: lc500
-#>   Patients: 500 target, 500 control
-#>   Concepts: 16 available, 16 selected
-#>   Domains: condition_occurrence, death, measurement, observation, procedure_occurrence, visit_detail
-#>   Mapping rows: 0
-#>   Comparisons: default
-#>   Active comparison: default
+runCohortContrastViewer(dataDir = resultsDir, openBrowser = FALSE)
 ```
 
-This is the same type of output object you can reload from your own
-saved study directory after running
-[`CohortContrast()`](https://healthinformaticsut.github.io/CohortContrast/reference/CohortContrast.md).
-
-``` r
-
-
-################################################################################
-#
-# Execute
-#
-################################################################################
-
-data = CohortContrast::CohortContrast(
-  cdm,
-  targetTable = targetTable,
-  controlTable = controlTable,
-  pathToResults = file.path(getwd(), "studies"),
-  domainsIncluded = c(
-    "Drug",
-    "Condition",
-    "Measurement",
-    "Observation",
-    "Procedure",
-    "Visit",
-    "Visit detail",
-    "Death"
-  ),
-  minEnrichmentRatio = 2.5,
-  maxConcepts = FALSE, # Disable the concept-count limit
-  minTargetPrevalence = 0.01, # 1%; used by optional correlation combining
-  complementaryMappingTable = NULL, # Optional manual concept mapping table
-  getSourceData = FALSE, # If true will generate summaries with source data as well
-  runChi2YTests = TRUE,
-  runLogitTests = FALSE,
-  createOutputFiles = TRUE,
-  studyName = "LungCancer_1Y")
-```
+Select **my_study**, then choose **self** or **matched** in the
+Comparison selector. [The GUI
+guide](https://healthinformaticsut.github.io/CohortContrast/articles/a02_interface.md)
+explains the table, plots and filters. Mappings made in the Viewer stay
+in memory until you click **Save Study State Copy**. Stop the Viewer
+with
+[`stopCohortContrastViewer()`](https://healthinformaticsut.github.io/CohortContrast/reference/stopCohortContrastViewer.md).
 
 ## The parameters
 
-There are multiple parameters we can tweak for different outcomes:
+Use `domainsIncluded` to choose which clinical domains to extract. The
+example uses Drug and Condition; the default includes all supported
+domains. See the function reference for the available settings:
 
-### Inputs and output location:
+- [`prepareTarget()`](https://healthinformaticsut.github.io/CohortContrast/reference/prepareTarget.md):
+  extraction and abstraction levels.
+- [`addComparison()`](https://healthinformaticsut.github.io/CohortContrast/reference/addComparison.md):
+  comparator populations and test settings.
+- [`getDataFeatures()`](https://healthinformaticsut.github.io/CohortContrast/reference/getDataFeatures.md):
+  comparison and occurrence views.
+- [`CohortContrast()`](https://healthinformaticsut.github.io/CohortContrast/reference/CohortContrast.md):
+  the complete single-comparator workflow.
 
-`cdm` Connection to the database
-
-`targetTable` Table for target cohort
-
-`controlTable` Table for control cohort
-
-`pathToResults` Path to the results folder, can be project’s working
-directory
-
-`domainsIncluded` list of CDM domains to include, choose from Drug,
-Condition, Measurement, Observation, Procedure, Visit, Visit detail,
-Death
-
-`studyName` Optional name of the output study directory. The default
-`NULL` generates a name automatically.
-
-### Customization:
-
-`runChi2YTests` boolean for running CHI2Y tests (chi-squared tests for
-two proportions with Yates continuity correction)
-
-`runLogitTests` boolean for logit-tests on the prevalence, builds a
-model for predicting whether the patient is in target or control
-
-`getAllAbstractions` boolean for creating abstractions’ levels for the
-imported data, this is useful when using GUI and exploring data
-
-`maximumAbstractionLevel` Maximum level of abstraction allowed, if
-`getAllAbstractions` is TRUE, for hierarchy the concept_hierarchy table
-is used
-
-`getSourceData` boolean for fetching source data, the data abstraction
-level which is used to map to OMOP CDM
-
-`minEnrichmentRatio` Target/control prevalence-ratio threshold, default
-`10`. Selection uses a strict `>` comparison: `2` selects ratios greater
-than two, excluding a ratio of exactly two. This cutoff applies when
-`maxConcepts = FALSE`.
-
-`maxConcepts` Positive concept-count limit or `FALSE` (default, no count
-limit). A count caps concepts per abstraction level before testing and
-ranks selected concepts by enrichment afterward. For selection, this
-replaces the `minEnrichmentRatio` cutoff; the test settings still apply.
-
-`minTargetPrevalence` Target prevalence threshold used by the optional
-correlation-combining step, default `0.005` (0.5%). Values are
-fractions: `0.01` means 1%. This parameter does not filter the initial
-statistical screen.
-
-`complementaryMappingTable` Optional mapping table with `CONCEPT_ID`,
-`NEW_CONCEPT_ID` and `NEW_CONCEPT_NAME`. The same format is accepted by
-[`applyConceptMapping()`](https://healthinformaticsut.github.io/CohortContrast/reference/applyConceptMapping.md).
-Source names are read from the data, `ABSTRACTION_LEVEL` defaults to -1
-and `TYPE` to `"custom"`. Use `NULL` for no mapping.
-
-`numCores` Number of cores to allocate to parallel processing. The
-default uses 20% of detected cores, with a minimum of one.
-
-`createOutputFiles` Boolean for creating output files, the default value
-is TRUE.
-
-`overwrite` Defaults to `FALSE`. Set `TRUE` explicitly to replace an
-existing study folder with the same name.
-
-`runRemoveTemporalBias` boolean for optional temporal-bias reduction
-step after main workflow
-
-`runAutomaticHierarchyCombineConcepts` boolean for optional
-hierarchy-based post-processing
-
-`runAutomaticCorrelationCombineConcepts` boolean for optional
-correlation-based post-processing
-
-### Notes:
-
-The GUI has separate sliders for enrichment ratio and target prevalence.
-
-The effect of `runChi2YTests` and `runLogitTests` can be toggled as a
-filter.
-
-With `createOutputFiles = TRUE`, the function writes a study directory
-named by `studyName`, in this case `LungCancer_1Y`, inside
-`pathToResults`. The study directory contains parquet files (for example
-`data_patients.parquet`) and a metadata file `metadata.json`.
+For mapping, concept removal and occurrence selection, continue with
+[Iterative Comparisons and Concept
+Decisions](https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.md).
 
 ## Reloading a saved study
 
 ``` r
 
-reloaded <- CohortContrast::loadCohortContrastStudy(
-  studyName = "LungCancer_1Y",
-  pathToResults = file.path(getwd(), "studies")
-)
+reloaded <- loadCohortContrastStudy("my_study", pathToResults = resultsDir)
+getDataFeatures(reloaded, comparison = "matched")
 ```
 
-To save a result after mapping or other changes, use the full
-destination folder path. An existing folder requires `overwrite = TRUE`:
+### Include HTML and aggregate exports
+
+To share aggregate results, precompute a separate summary folder:
 
 ``` r
 
-savedPath <- CohortContrast::saveCohortContrastStudy(
-  reloaded, tempfile("LungCancer_1Y_", tmpdir = tempdir())
+export <- precomputeSummary(
+  reloaded,
+  outputPath = file.path(resultsDir, "my_study_summary"),
+  minCellCount = 5
 )
+summary <- readSummary(export$outputPath)
 ```
 
-Summary precomputation accepts either this saved folder or the result
-object. An object requires an explicit summary destination:
-
-``` r
-
-summaryExport <- CohortContrast::precomputeSummary(
-  studyPath = reloaded,
-  outputPath = tempfile("LungCancer_1Y_summary_", tmpdir = tempdir()),
-  clusterKValues = 2
-)
-summary <- CohortContrast::readSummary(summaryExport$outputPath)
-```
+This step needs Python. See [Patient vs Summary
+Mode](https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.md)
+for the exported tables and disclosure rules, and
+[`createViewerCompositePlot()`](https://healthinformaticsut.github.io/CohortContrast/reference/createViewerCompositePlot.md)
+for HTML and PNG exports.

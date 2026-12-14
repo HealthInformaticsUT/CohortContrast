@@ -86,28 +86,71 @@
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
-<p>The <strong>Mappings</strong> tab merges retained patient concepts
-through R and records their history. Choose at least two concepts from
-the same domain and abstraction level. A successful merge updates an
-unsaved working study in memory. It does not write a study folder or a
-persistent draft.</p>
-<p>The draft contains the shared target, every named comparator and all
-available occurrence views. R merges the original retained event lists,
-recalculates statistics and selected features, and keeps cohort
-membership, index dates and existing removal evidence. A merge made
-while viewing a second occurrence can therefore create newly supported
-second or later occurrences from the combined original event lists. It
-is not limited to the currently displayed projection.</p>
-<p>Patient editing requires an available R backend from the same
-CohortContrast installation. Start the Viewer with
-<code><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer()</a></code> from that R package. Summary mode
-remains read-only because aggregates cannot recover patient overlap. If
-the R backend is unavailable, the Viewer explains how to use the R
-workflow below; it does not fall back to the old Python merge
-calculation or install packages automatically.</p>
-<p>The example below creates a small hierarchy-based mapping table from
-the bundled <code>lc500</code> study. These are the kinds of candidate
-merges that can later be reviewed in the Mappings tab.</p>
+<p>Use <strong>Mappings</strong> to combine concepts in a patient study.
+Summary studies are read-only. Start the Viewer from the matching
+CohortContrast R installation so that merging is available.</p>
+</div>
+<div class="section level2">
+<h2 id="review-and-merge-manual-candidates">Review and merge manual candidates<a class="anchor" aria-label="anchor" href="#review-and-merge-manual-candidates"></a>
+</h2>
+<ol style="list-style-type: decimal">
+<li>Filter the candidate table and use <strong>Map</strong> to check at
+least two concepts from the same domain and abstraction level.</li>
+<li>Click <strong>Merge Selected Concepts</strong>.</li>
+<li>Review the destination ID and name. The destination must stay in the
+same domain and level.</li>
+<li>Click <strong>Apply Merge</strong> and wait for the updated
+view.</li>
+</ol>
+<div class="float">
+<img src="../reference/figures/a02_mappings_manual.png" alt="Manual concept selection in CohortContrast 1.1.0"><div class="figcaption">Manual concept selection in CohortContrast
+1.1.0</div>
+</div>
+<p>The merge updates every named comparison and available occurrence
+view. It combines retained records before choosing occurrences, so it
+can create later occurrences that neither source concept had alone.
+Counts and tests are refreshed; cohort membership and earlier removal
+decisions are kept.</p>
+<p>Existing cluster assignments stay fixed while their concept summaries
+update. Use <strong>Recluster</strong> to fit again. An edited view
+without previous assignments asks for <strong>Recluster</strong>.
+Opening a saved patient view can fit its initial model; that is separate
+from merging.</p>
+<p>Merge and Save show their current stage and elapsed time. Conflicting
+controls are disabled until the operation finishes. You can leave the
+tab and return to its status. <strong>Cancel</strong> stops the request;
+wait for cleanup before retrying. Cancelled, invalid or failed
+operations keep the original study and the last successful working copy.
+A timeout includes a diagnostic ID to help locate the server log.</p>
+</div>
+<div class="section level2">
+<h2 id="save-the-complete-draft">Save the complete draft<a class="anchor" aria-label="anchor" href="#save-the-complete-draft"></a>
+</h2>
+<p>A merge does <strong>not</strong> save your changes. Enter a new
+folder name, such as <code>mapped_study</code>, and click <strong>Save
+Study State Copy</strong>. Relative names are saved beside the original
+study; an absolute path can choose another location. Existing folders
+and destinations inside the original study are refused.</p>
+<p>The copy includes all comparisons, available occurrence views,
+mapping history and the removal log. The original stays unchanged. Other
+browser sessions do not inherit your unsaved edits.</p>
+<p>Save before leaving or restarting the Viewer. Unsaved changes are
+temporary and are lost when it stops. To update aggregate results, run
+<code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code> separately on the saved patient
+copy.</p>
+</div>
+<div class="section level2">
+<h2 id="hierarchy-suggestions">Hierarchy Suggestions<a class="anchor" aria-label="anchor" href="#hierarchy-suggestions"></a>
+</h2>
+<p>Set <strong>Minimum hierarchy depth</strong> and <strong>Allow only
+minors</strong>, then click <strong>Update Hierarchy
+Suggestions</strong>. Review the candidates and apply checked
+suggestions using the same merge workflow.</p>
+<div class="float">
+<img src="../reference/figures/a02_mappings_suggestions.png" alt="Hierarchy suggestions"><div class="figcaption">Hierarchy suggestions</div>
+</div>
+<p>This R example creates hierarchy candidates for the bundled
+<code>lc500</code> study:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/ns-load.html" class="external-link">requireNamespace</a></span><span class="op">(</span><span class="st">"nanoparquet"</span>, quietly <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span>
 <span>  <span class="va">studyDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
@@ -128,12 +171,12 @@ merges that can later be reviewed in the Mappings tab.</p>
 <span><span class="co">#&gt; --------------------------------- </span></span>
 <span><span class="co">#&gt; Generating mapping table list ... </span></span>
 <span><span class="co">#&gt; --------------------------------- </span></span>
-<span><span class="co">#&gt; Timestamp:  2026-12-14 13:46:10 </span></span>
+<span><span class="co">#&gt; Timestamp:  2026-12-14 14:27:52 </span></span>
 <span><span class="co">#&gt; </span></span>
 <span><span class="co">#&gt; ---------------------------------------------- </span></span>
 <span><span class="co">#&gt; Generating mapping for abstraction level 1 ... </span></span>
 <span><span class="co">#&gt; ---------------------------------------------- </span></span>
-<span><span class="co">#&gt; Timestamp:  2026-12-14 13:46:10</span></span>
+<span><span class="co">#&gt; Timestamp:  2026-12-14 14:27:52</span></span>
 <span><span class="co">#&gt;   CONCEPT_ID                                           CONCEPT_NAME</span></span>
 <span><span class="co">#&gt; 1    4176729 Treatment planning for external beam radiation therapy</span></span>
 <span><span class="co">#&gt; 2    2107968                                      Lobectomy of lung</span></span>
@@ -144,166 +187,16 @@ merges that can later be reviewed in the Mappings tab.</p>
 <span><span class="co">#&gt; 2        2107967        Lobectomy                 0 hierarchy</span></span>
 <span><span class="co">#&gt; 3        2107967        Lobectomy                 0 hierarchy</span></span>
 <span><span class="co">#&gt; 4          32280            Death                 0 hierarchy</span></span></code></pre></div>
-<p>Each row links a more specific concept to a broader replacement
-concept, together with the mapping type and abstraction level used to
-generate the suggestion.</p>
-<p>Suggestion previews are unavailable when a candidate ID spans
-multiple domains or abstraction levels. Use the scoped R workflow below
-for these candidates. Selected executable suggestions follow the same R
-validation and in-memory transaction as a manual merge; an invalid batch
-leaves the current draft intact.</p>
-</div>
-<div class="section level2">
-<h2 id="review-and-merge-manual-candidates">Review and merge manual candidates<a class="anchor" aria-label="anchor" href="#review-and-merge-manual-candidates"></a>
-</h2>
-<p>The candidate table lists concept ID, domain, abstraction level and
-occurrence. Use its filters and <strong>Map</strong> checkboxes to
-select at least two concepts from the same domain and level. Selecting
-checkboxes alone does not change records.</p>
-<p>Click <strong>Merge Selected Concepts</strong>, review the
-destination ID and name, then click <strong>Apply Merge</strong>. A
-destination cannot move records into another domain or level. R
-validates the selected source keys against the current draft. Invalid or
-conflicting requests leave that draft unchanged.</p>
-<p>Merge and save requests immediately show <strong>Merging concepts…
-Please wait.</strong> or <strong>Saving study copy… Please
-wait.</strong> Editing, save and conflicting suggestion controls are
-disabled while the request is pending. Leaving and returning to the tab
-does not clear its status. When the request succeeds or fails, the
-status updates and controls reflect the actions available for the
-current study. Review any reported error before retrying.</p>
-<p>Merging reads the affected concept records, including any existing
-destination, and calculates their combined occurrences through R.
-Unchanged concept results are reused; global test corrections and
-selection are refreshed where needed. Every comparator and occurrence
-view remains available. Counts, tests, occurrence definitions and
-disclosure rules are unchanged. Merge does not save, reload a saved copy
-or independently calculate every view a second time. Extensive
-round-trip recalculation remains in release tests. An explicit Save
-verifies prepared values against the written tables and checks that the
-complete study inventory is present before publishing the new folder.
-Longer jobs show their current stage, elapsed time, time in that stage
-and a heartbeat. Where available, the status also shows comparison or
-occurrence-view counts. These are counts within the current stage, not
-an estimated percentage of the entire job. Progress remains available
-when returning to another tab or occurrence of the same study.
-<strong>Cancel</strong> requests termination of that owned native job;
-editing remains disabled until cleanup finishes. Cancellation and
-failure retain the original study and the previous successful draft.</p>
-<p>Viewer merge and study-copy jobs have a default R-process deadline of
-<strong>3600 seconds</strong>. Set
-<code>CONTRAST_VIEWER_MAPPING_TIMEOUT_SECONDS</code> in the process
-environment before launching the Viewer: use positive finite seconds, or
-<code>none</code> for no deadline. For example, in a fresh R
-session:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/Sys.setenv.html" class="external-link">Sys.setenv</a></span><span class="op">(</span>CONTRAST_VIEWER_MAPPING_TIMEOUT_SECONDS <span class="op">=</span> <span class="st">"7200"</span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span>dataDir <span class="op">=</span> <span class="st">"/path/to/results"</span><span class="op">)</span></span></code></pre></div>
-<p>The private Python bridge retains its 300-second default for direct
-callers. If an operation times out, its message includes a
-<strong>diagnostic ID</strong> and, when available, the last aggregate
-stage to locate the corresponding server log. Errors stay visible when
-returning to another tab, comparison or occurrence of the same study. A
-timeout does not publish a partial result. Review the error before
-retrying, or use the R workflow below.</p>
-<p>The Viewer shares original, saved views through a bounded disk cache,
-with a default limit of 8 GiB. Set
-<code>CONTRAST_VIEWER_CACHE_SIZE_BYTES</code> before launching it to
-choose another positive whole number of bytes. For example,
-<code>Sys.setenv(CONTRAST_VIEWER_CACHE_SIZE_BYTES = "4294967296")</code>
-selects 4 GiB. Smaller limits can require a large view to load again
-when switching back to it. Entries are evicted individually, so a newly
-written view can remain available to the next callback. Data-cache
-eviction leaves the separate draft registry and original studies intact.
-Unsaved records, working statistics and background callback results
-remain in process-shared RAM and are not written to this cache.</p>
-<p>Within each process, the data cache and its foreground mirror jointly
-retain one decoded view by default. Set
-<code>CONTRAST_VIEWER_PROCESS_CACHE_VIEWS</code> to a positive whole
-view count to retain more. Active operations keep their input data;
-inactive views can be loaded again from the disk cache. All patients
-remain included in each analysis.</p>
-<p>R callers can also observe save progress without changing the saved
-data:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">saveWithProgress</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">study</span>, <span class="va">path</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">previous</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">getOption</a></span><span class="op">(</span><span class="st">"CohortContrast.progress"</span><span class="op">)</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/on.exit.html" class="external-link">on.exit</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>CohortContrast.progress <span class="op">=</span> <span class="va">previous</span><span class="op">)</span>, add <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>CohortContrast.progress <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">stage</span>, <span class="va">completed</span> <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>                                           <span class="va">total</span> <span class="op">=</span> <span class="cn">NULL</span>, <span class="va">unit</span> <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span> <span class="op">{</span></span>
-<span>    <span class="va">detail</span> <span class="op">&lt;-</span> <span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/NULL.html" class="external-link">is.null</a></span><span class="op">(</span><span class="va">total</span><span class="op">)</span><span class="op">)</span> <span class="st">""</span> <span class="kw">else</span> <span class="fu"><a href="https://rdrr.io/r/base/sprintf.html" class="external-link">sprintf</a></span><span class="op">(</span><span class="st">" %d/%d %s"</span>, <span class="va">completed</span>, <span class="va">total</span>, <span class="va">unit</span><span class="op">)</span></span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/message.html" class="external-link">message</a></span><span class="op">(</span><span class="va">stage</span>, <span class="va">detail</span><span class="op">)</span></span>
-<span>  <span class="op">}</span><span class="op">)</span></span>
-<span>  <span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">study</span>, <span class="va">path</span><span class="op">)</span></span>
-<span><span class="op">}</span></span>
-<span><span class="fu">saveWithProgress</span><span class="op">(</span><span class="va">study</span>, <span class="st">"new_complete_copy"</span><span class="op">)</span></span></code></pre></div>
-<p>The updated draft is used when switching comparison, All, first or a
-later occurrence. Each comparison keeps its own target subset,
-denominators, tests and selection settings; the shared target is
-represented once. Existing patient cluster assignments and labels are
-retained, and cluster summaries are refreshed for the mapped records.
-Within that working study, only <strong>Recluster</strong> fits a new
-model. Opening an original or newly saved patient study can perform an
-initial fit; that is separate from applying a merge. A comparison or
-occurrence without previous assignments asks for Recluster rather than
-borrowing another view’s clusters. The previous silhouette describes the
-original fit and is not presented as a score for a newly fitted model.
-Further merges extend the same in-memory session history.</p>
-</div>
-<div class="section level2">
-<h2 id="save-the-complete-draft">Save the complete draft<a class="anchor" aria-label="anchor" href="#save-the-complete-draft"></a>
-</h2>
-<p>Enter a <strong>new folder name</strong>, such as
-<code>mapped_study</code>, in the save path field and click <strong>Save
-Study State Copy</strong>. A relative name is resolved in the study
-parent folder, alongside the original study. An absolute path can choose
-another location. The destination must not already exist. Saving into
-the original study, one of its descendants, or a private draft/cache
-folder is refused.</p>
-<p>The saved copy contains every comparison and available occurrence
-view, mapping history and existing removal log. It can be reloaded
-independently. The source study remains unchanged, and another browser
-session does not inherit your private edits.</p>
-<p>Saving occurs only after clicking <strong>Save Study State
-Copy</strong>. Merely applying a merge, changing tabs, switching
-comparisons or choosing another occurrence does not save the working
-study. Save before closing or restarting the Viewer. Unsaved edits are
-discarded when the Viewer process stops; they cannot be recovered from
-its disk cache. An active browser keeps its session alive, but unsaved
-drafts may be cleaned after three hours of inactivity. Regenerate
-aggregate summaries from the saved patient copy when they should use the
-new grouping. This is a separate, explicit
-<code><a href="../reference/precomputeSummary.html">precomputeSummary()</a></code> job; merging or opening the Viewer does
-not generate a new summary study automatically.</p>
-</div>
-<div class="section level2">
-<h2 id="hierarchy-suggestions">Hierarchy Suggestions<a class="anchor" aria-label="anchor" href="#hierarchy-suggestions"></a>
-</h2>
-<p>Use hierarchy-based candidate merges:</p>
-<ul>
-<li>Set <code>Minimum hierarchy depth</code>.</li>
-<li>Optionally keep <code>Allow only minors</code> enabled.</li>
-<li>Click <strong>Update Hierarchy Suggestions</strong>.</li>
-<li>Review and select valid suggestions, then apply them through the
-R-backed draft workflow.</li>
-</ul>
-<div class="float">
-<img src="../reference/figures/a02_mappings_suggestions.png" alt="Hierarchy suggestions"><div class="figcaption">Hierarchy suggestions</div>
-</div>
 </div>
 <div class="section level2">
 <h2 id="correlation-suggestions">Correlation Suggestions<a class="anchor" aria-label="anchor" href="#correlation-suggestions"></a>
 </h2>
-<p>Use correlation-based candidate merges:</p>
-<ul>
-<li>Set <code>Minimum correlation</code>.</li>
-<li>Set <code>Max median days in between</code>.</li>
-<li>Optionally allow <code>heritage drift</code>.</li>
-<li>Click <strong>Update Correlation Suggestions</strong>.</li>
-<li>Review and select valid suggestions, then apply them through the
-R-backed draft workflow.</li>
-</ul>
+<p>Set <strong>Minimum correlation</strong>, <strong>Max median days in
+between</strong> and the optional <strong>heritage drift</strong>
+setting, then click <strong>Update Correlation Suggestions</strong>.
+Review and apply valid candidates. Ambiguous IDs spanning domains or
+levels may not offer a preview; use a scoped R mapping for those
+cases.</p>
 <div class="float">
 <img src="../reference/figures/a06_mappings_correlation.png" alt="Correlation suggestions"><div class="figcaption">Correlation suggestions</div>
 </div>
@@ -311,18 +204,17 @@ R-backed draft workflow.</li>
 <div class="section level2">
 <h2 id="mapping-history">Mapping History<a class="anchor" aria-label="anchor" href="#mapping-history"></a>
 </h2>
-<p>The history table records applied mappings, including source concept
-IDs/names, mapped concept IDs/names, mapping type, and heritage. Use it
-as an audit trail for post-processing decisions.</p>
+<p>Review the source and destination IDs, names, mapping type and domain
+here. Further merges extend the same history; an invalid batch leaves it
+unchanged.</p>
 </div>
 <div class="section level2">
 <h2 id="apply-a-mapping-in-r-after-a-run">Apply a mapping in R after a run<a class="anchor" aria-label="anchor" href="#apply-a-mapping-in-r-after-a-run"></a>
 </h2>
-<p>Use <code><a href="../reference/applyConceptMapping.html">applyConceptMapping()</a></code> when you already have a
-CohortContrast result and want to group concepts without rerunning the
-database extraction. Supply one row per source concept. Sources with the
-same destination ID are merged.</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<p>Use <code><a href="../reference/applyConceptMapping.html">applyConceptMapping()</a></code> on retained patient data
+without extracting it again. Supply one row per source concept; rows
+with the same destination merge:</p>
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span></span>
 <span>  <span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
@@ -342,39 +234,42 @@ same destination ID are merged.</p>
 <span><span class="va">savedPath</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span></span>
 <span>  <span class="va">mapped</span>, <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span><span class="st">"lc500_mapped_"</span>, tmpdir <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempdir</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
-<p>The source IDs above are radiotherapy and treatment planning in the
-bundled <code>lc500</code> study. Use source IDs present in your own
-result. For a custom group, choose an unused numeric ID, such as a
-negative ID. You can also use an existing destination ID. Its records
-will join the merge. Column names are case-insensitive.
-<code>ABSTRACTION_LEVEL</code> is optional and defaults to
-<code>-1</code>, the imported concept level.</p>
-<p>The original object is unchanged. Unlisted concepts stay in the
-result. Patient counts are recalculated from the merged records, so a
-patient with both source concepts counts once. All recorded occurrences
-remain available, including repeated times. Feature timing summaries use
-target-cohort records only. The destination keeps its existing domain. A
-new destination takes the source domain with the most recorded
-occurrences.</p>
-<p>The function refreshes test results and selected features using the
-saved settings. Bonferroni thresholds refer to the concepts now present
-at each affected abstraction level. These are statistics for the mapped
-result. They do not reproduce the original discovery screen or undo
-earlier concept selection. When a logistic Wald estimate cannot be
-calculated because a table cell is zero, its p-value is <code>NA</code>
-and its flag is false.</p>
-<p>Mappings can be applied again to the returned object. Earlier source
-IDs and names remain linked to the final destination in
-<code>complementaryMappingTable</code>. Chains are resolved within each
-abstraction level. Conflicting targets, cycles and names that would
-conflate different concept IDs cause an error.</p>
-<p>This operation needs patient records. Aggregate summaries cannot
-recover the patient overlap required for a merge. It cannot split a
-previous merge or restore concepts discarded earlier. No files are
-overwritten. Regenerate saved summary exports when they should use the
-new grouping. In the Viewer, retained patient assignments remain fixed
-until you choose <strong>Recluster</strong> within the working
-study.</p>
+<p>The example IDs are radiotherapy and treatment planning in
+<code>lc500</code>. Use IDs present in your study. Choose an unused
+numeric ID for a new group, or an existing destination to include its
+records. Add <code>HERITAGE</code> and <code>ABSTRACTION_LEVEL</code>
+when IDs need that scope.</p>
+<p>The original object and unlisted concepts stay unchanged. A patient
+present in both source concepts counts once for prevalence. Timings use
+target records; tests and selected features are refreshed using the
+saved settings. Mappings can be chained, but cannot split an earlier
+merge or recover discarded records. Regenerate saved summaries when they
+should use the new grouping.</p>
+<div class="section level3">
+<h3 id="optional-long-job-settings">Optional long-job settings<a class="anchor" aria-label="anchor" href="#optional-long-job-settings"></a>
+</h3>
+<p>Viewer merge and Save jobs have a default deadline of 3600 seconds.
+Before launching, set
+<code>CONTRAST_VIEWER_MAPPING_TIMEOUT_SECONDS</code> to positive finite
+seconds, or <code>none</code> for no deadline:</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/base/Sys.setenv.html" class="external-link">Sys.setenv</a></span><span class="op">(</span>CONTRAST_VIEWER_MAPPING_TIMEOUT_SECONDS <span class="op">=</span> <span class="st">"7200"</span><span class="op">)</span></span>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span>dataDir <span class="op">=</span> <span class="st">"/path/to/results"</span><span class="op">)</span></span></code></pre></div>
+<p>R callers can also print save progress:</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">saveWithProgress</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">study</span>, <span class="va">path</span><span class="op">)</span> <span class="op">{</span></span>
+<span>  <span class="va">previous</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">getOption</a></span><span class="op">(</span><span class="st">"CohortContrast.progress"</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/on.exit.html" class="external-link">on.exit</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>CohortContrast.progress <span class="op">=</span> <span class="va">previous</span><span class="op">)</span>, add <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="https://rdrr.io/r/base/options.html" class="external-link">options</a></span><span class="op">(</span>CohortContrast.progress <span class="op">=</span> <span class="kw">function</span><span class="op">(</span><span class="va">stage</span>, <span class="va">completed</span> <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>                                           <span class="va">total</span> <span class="op">=</span> <span class="cn">NULL</span>, <span class="va">unit</span> <span class="op">=</span> <span class="cn">NULL</span><span class="op">)</span> <span class="op">{</span></span>
+<span>    <span class="va">detail</span> <span class="op">&lt;-</span> <span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/NULL.html" class="external-link">is.null</a></span><span class="op">(</span><span class="va">total</span><span class="op">)</span><span class="op">)</span> <span class="st">""</span> <span class="kw">else</span> <span class="fu"><a href="https://rdrr.io/r/base/sprintf.html" class="external-link">sprintf</a></span><span class="op">(</span><span class="st">" %d/%d %s"</span>, <span class="va">completed</span>, <span class="va">total</span>, <span class="va">unit</span><span class="op">)</span></span>
+<span>    <span class="fu"><a href="https://rdrr.io/r/base/message.html" class="external-link">message</a></span><span class="op">(</span><span class="va">stage</span>, <span class="va">detail</span><span class="op">)</span></span>
+<span>  <span class="op">}</span><span class="op">)</span></span>
+<span>  <span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">study</span>, <span class="va">path</span><span class="op">)</span></span>
+<span><span class="op">}</span></span>
+<span><span class="fu">saveWithProgress</span><span class="op">(</span><span class="va">study</span>, <span class="st">"new_complete_copy"</span><span class="op">)</span></span></code></pre></div>
+</div>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

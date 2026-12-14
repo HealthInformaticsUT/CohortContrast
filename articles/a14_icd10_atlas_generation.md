@@ -1,5 +1,27 @@
 # ICD10 Atlas Generation
 
+## Historical outputs: CohortContrast 1.0.0
+
+The published outputs described here were generated with
+**CohortContrast 1.0.0**. The code below retains the original 1.0.0
+workflow. For reproduction, use the [original versioned
+script](https://github.com/HealthInformaticsUT/CohortContrast/blob/70fd95b0d6b6a586e95ec93005ce8ee801238609/vignettes/a14_icd10_atlas_generation.Rmd)
+and the package versions listed below.
+
+Use a separate R session and library to retain your current 1.1.0
+installation. With `remotes` already installed:
+
+``` r
+
+historicalLibrary <- file.path(path.expand("~"), "R", "CohortContrast-1.0.0")
+dir.create(historicalLibrary, recursive = TRUE, showWarnings = FALSE)
+remotes::install_version(
+  "CohortContrast", version = "1.0.0", repos = "https://cran.r-project.org",
+  lib = historicalLibrary, upgrade = "never"
+)
+library(CohortContrast, lib.loc = historicalLibrary)
+```
+
 ## Goal
 
 This vignette documents the code used to generate an ICD10 three-digit
@@ -412,13 +434,13 @@ runIcd10AtlasCase <- function(cdm, icd10code, longDesc, windowConfig,
       "Visit detail",
       "Death"
     ),
-    minEnrichmentRatio = 1,
-    maxConcepts = FALSE,
+    prevalenceCutOff = 1,
+    topK = FALSE,
     getSourceData = FALSE,
     runChi2YTests = TRUE,
     runLogitTests = TRUE,
     createOutputFiles = FALSE,
-    studyName = studyName,
+    complName = studyName,
     runRemoveTemporalBias = TRUE,
     removeTemporalBiasArgs = list(
       removeIdentified = TRUE,
@@ -444,7 +466,7 @@ runIcd10AtlasCase <- function(cdm, icd10code, longDesc, windowConfig,
 
   # Save a temporary patient-mode study only so that precomputeSummary() can
   # generate the final summary-mode folder.
-  CohortContrast::saveCohortContrastStudy(result, file.path(scratchRoot, studyName))
+  CohortContrast:::saveResult(result, scratchRoot)
 
   CohortContrast::precomputeSummary(
     studyPath = file.path(scratchRoot, studyName),

@@ -86,299 +86,204 @@
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
-<p>The <strong>CohortContrast</strong> package is designed to facilitate
-cohort exploration. It accepts a target cohort of any size from your
-OMOP CDM instance and allows you to provide a custom control cohort or
-generate one using matching or inverse controls. The package performs
-concept-level enrichment analysis and provides a handy GUI for
-visualization and concept mapping.</p>
-<p>The package also includes bundled example studies that can be used to
-explore the file structure and downstream workflows without connecting
-to a live database:</p>
-<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">exampleStudies</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"lc500"</span>, <span class="st">"lc500s"</span><span class="op">)</span></span>
-<span><span class="va">exampleRoot</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span></span>
-<span>  study <span class="op">=</span> <span class="va">exampleStudies</span>,</span>
-<span>  mode <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/lapply.html" class="external-link">vapply</a></span><span class="op">(</span></span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/unname.html" class="external-link">unname</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">exampleRoot</span>, <span class="va">exampleStudies</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>    <span class="kw">function</span><span class="op">(</span><span class="va">path</span><span class="op">)</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/checkDataMode.html">checkDataMode</a></span><span class="op">(</span><span class="va">path</span><span class="op">)</span><span class="op">$</span><span class="va">mode</span>,</span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/character.html" class="external-link">character</a></span><span class="op">(</span><span class="fl">1</span><span class="op">)</span></span>
-<span>  <span class="op">)</span>,</span>
-<span>  row.names <span class="op">=</span> <span class="cn">NULL</span></span>
-<span><span class="op">)</span></span>
-<span><span class="co">#&gt;    study    mode</span></span>
-<span><span class="co">#&gt; 1  lc500 patient</span></span>
-<span><span class="co">#&gt; 2 lc500s summary</span></span></code></pre></div>
-<p>These built-in studies are useful for trying the Viewer and for
-reproducing the examples used throughout the package documentation.
-Start with <a href="a01_execution.html">Execution</a> for a
-database-free demonstration. For a database-backed analysis, this
-article prepares the connection and cohort tables; continue with <a href="a15_iterative_comparisons.html">iterative comparisons</a> to
-extract one target and add several comparator analyses.</p>
+<p>CohortContrast compares clinical concepts between a target cohort and
+a control cohort in an OMOP CDM database. This page sets up the
+connection and defines the patients and time windows to compare.
+Continue with <a href="a01_execution.html">Execution</a> to run the
+analysis and open the results.</p>
 </div>
 <div class="section level2">
 <h2 id="installation">Installation<a class="anchor" aria-label="anchor" href="#installation"></a>
 </h2>
-<p>Install the released version from CRAN:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>Install the published GitHub revision with:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<p>The workflow below requires CohortContrast 1.1.0 or later. Install
+the current GitHub version:</p>
+<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># install.packages("devtools")</span></span>
 <span><span class="fu">devtools</span><span class="fu">::</span><span class="fu">install_github</span><span class="op">(</span><span class="st">"HealthInformaticsUT/CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>The named-comparison workflow and new selection arguments in these
-articles require <strong>CohortContrast 1.1.0 or later</strong>. Check
-the installed version:</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/packageDescription.html" class="external-link">packageVersion</a></span><span class="op">(</span><span class="st">"CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>During release preparation, some documented features may be available
-only in a supplied candidate source archive or local checkout. CRAN
-installs released versions, and <code>install_github()</code> installs
-the published repository revision; neither retrieves uncommitted local
-changes. Install the candidate itself when testing it, then restart R
-and the Viewer.</p>
+<p>The released CRAN version is available with
+<code>install.packages("CohortContrast")</code>. Check
+<code>packageVersion("CohortContrast")</code> before following this
+guide; a 1.0.0 installation does not include the named-comparison
+workflow.</p>
 </div>
 <div class="section level2">
 <h2 id="load-packages">Load packages<a class="anchor" aria-label="anchor" href="#load-packages"></a>
 </h2>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<p>This example uses PostgreSQL. If needed, install its driver first
+with <code>install.packages("RPostgres")</code>.</p>
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://darwin-eu.github.io/CDMConnector/" class="external-link">CDMConnector</a></span><span class="op">)</span></span>
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dbi.r-dbi.org" class="external-link">DBI</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rpostgres.r-dbi.org" class="external-link">RPostgres</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dplyr.tidyverse.org" class="external-link">dplyr</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://tibble.tidyverse.org/" class="external-link">tibble</a></span><span class="op">)</span></span></code></pre></div>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://rpostgres.r-dbi.org" class="external-link">RPostgres</a></span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level2">
 <h2 id="initiating-database-connection">Initiating database connection<a class="anchor" aria-label="anchor" href="#initiating-database-connection"></a>
 </h2>
-<p>The <a href="https://CRAN.R-project.org/package=CDMConnector" class="external-link">CDMConnector</a>
-package is used to establish the database connection for running
-<code>CohortContrast</code>. You can configure the connection either by
-reading credentials from a <code>.Renviron</code> file or explicitly
-writing them in your script.</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Initiate the database connection</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
+<p>Set your database credentials and schema names in
+<code>.Renviron</code>. <code>OHDSI_CDM</code> is the schema containing
+the CDM tables, <code>OHDSI_RESULTS</code> contains an existing cohort
+table, and <code>OHDSI_WRITE</code> is a schema where you can create
+temporary tables.</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">cdmSchema</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_CDM"</span><span class="op">)</span></span>
+<span><span class="va">cdmResultsSchema</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_RESULTS"</span><span class="op">)</span></span>
+<span><span class="va">writeSchema</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_WRITE"</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">port</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/integer.html" class="external-link">as.integer</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_PORT"</span><span class="op">)</span><span class="op">)</span></span>
-<span></span>
-<span><span class="va">cdmSchema</span> <span class="op">&lt;-</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_CDM"</span><span class="op">)</span> <span class="co"># Schema which contains the OHDSI Common Data Model</span></span>
-<span><span class="va">cdmVocabSchema</span> <span class="op">&lt;-</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_VOCAB"</span><span class="op">)</span> <span class="co"># Schema which contains the OHDSI Common Data Model vocabulary tables.</span></span>
-<span><span class="va">cdmResultsSchema</span> <span class="op">&lt;-</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_RESULTS"</span><span class="op">)</span> <span class="co"># Schema which contains "cohort" table (is not mandatory)</span></span>
-<span><span class="va">writeSchema</span> <span class="op">&lt;-</span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"OHDSI_WRITE"</span><span class="op">)</span> <span class="co"># Schema for temporary tables, will be deleted</span></span>
-<span><span class="va">writePrefix</span> <span class="op">&lt;-</span> <span class="st">"cc_"</span></span>
-<span></span>
-<span><span class="va">db</span> <span class="op">=</span> <span class="fu">DBI</span><span class="fu">::</span><span class="fu"><a href="https://dbi.r-dbi.org/reference/dbConnect.html" class="external-link">dbConnect</a></span><span class="op">(</span></span>
+<span><span class="va">db</span> <span class="op">&lt;-</span> <span class="fu">DBI</span><span class="fu">::</span><span class="fu"><a href="https://dbi.r-dbi.org/reference/dbConnect.html" class="external-link">dbConnect</a></span><span class="op">(</span></span>
 <span>  <span class="fu">RPostgres</span><span class="fu">::</span><span class="fu"><a href="https://rpostgres.r-dbi.org/reference/Postgres.html" class="external-link">Postgres</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  dbname <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_NAME"</span><span class="op">)</span>,</span>
 <span>  host <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_HOST"</span><span class="op">)</span>,</span>
 <span>  user <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_USERNAME"</span><span class="op">)</span>,</span>
 <span>  password <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_PASSWORD"</span><span class="op">)</span>,</span>
-<span>  port  <span class="op">=</span> <span class="va">port</span></span>
+<span>  port <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/integer.html" class="external-link">as.integer</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_PORT"</span>, <span class="st">"5432"</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="op">)</span></span>
 <span></span>
 <span><span class="va">cdm</span> <span class="op">&lt;-</span> <span class="fu">CDMConnector</span><span class="fu">::</span><span class="fu"><a href="https://darwin-eu.github.io/CDMConnector/reference/cdmFromCon.html" class="external-link">cdmFromCon</a></span><span class="op">(</span></span>
 <span>  con <span class="op">=</span> <span class="va">db</span>,</span>
 <span>  cdmSchema <span class="op">=</span> <span class="va">cdmSchema</span>,</span>
-<span>  achillesSchema <span class="op">=</span> <span class="va">cdmResultsSchema</span>,</span>
-<span>  writeSchema <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>schema <span class="op">=</span> <span class="va">writeSchema</span>, prefix <span class="op">=</span> <span class="va">writePrefix</span><span class="op">)</span></span>
+<span>  writeSchema <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span>schema <span class="op">=</span> <span class="va">writeSchema</span>, prefix <span class="op">=</span> <span class="st">"cc_"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
-</div>
-<div class="section level2">
-<h2 id="configuring-python-dependencies-for-gui-and-summary-precompute">Configuring Python dependencies (for GUI and summary
-precompute)<a class="anchor" aria-label="anchor" href="#configuring-python-dependencies-for-gui-and-summary-precompute"></a>
-</h2>
-<p>Loading, mapping and saving patient studies, and reading saved
-summaries, run in R. The interactive Viewer, summary precomputation and
-plot exports also need Python. Configure an environment and check it
-first:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="../reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/checkPythonDeps.html">checkPythonDeps</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co"># If the check reports missing or incompatible dependencies:</span></span>
-<span><span class="co"># installPythonDeps()</span></span></code></pre></div>
-<p>HTML export does not require a browser installation. PNG export uses
-Kaleido with an installed Chrome or Chromium executable; see <a href="a01_execution.html">Execution</a> for the export workflow.</p>
-</div>
-<div class="section level2">
-<h2 id="air-gapped-server-setup">Air-gapped server setup<a class="anchor" aria-label="anchor" href="#air-gapped-server-setup"></a>
-</h2>
-<p>If you are deploying on an offline or air-gapped environment, follow
-<a href="a10_air_gapped_server_setup.html">Air-gapped server
-setup</a>:</p>
-<ul>
-<li><code><a href="../articles/a10_air_gapped_server_setup.html">vignette("a10_air_gapped_server_setup", package = "CohortContrast")</a></code></li>
-</ul>
-<p>For a study-output interpretation example using bundled data:</p>
-<ul>
-<li><code><a href="../articles/a11_interpreting_results_lc500.html">vignette("a11_interpreting_results_lc500", package = "CohortContrast")</a></code></li>
-<li><code><a href="../articles/a12_interpreting_summary_results_lc500s.html">vignette("a12_interpreting_summary_results_lc500s", package = "CohortContrast")</a></code></li>
-</ul>
 </div>
 <div class="section level2">
 <h2 id="building-a-target-cohort">Building a target cohort<a class="anchor" aria-label="anchor" href="#building-a-target-cohort"></a>
 </h2>
-<p>Let´s say we want to explore our cohort of lung cancer patients. We
-can import this target cohort multiple ways:</p>
+<p>The target table identifies the patients and periods you want to
+study. It requires four columns:</p>
+<table class="table">
+<colgroup>
+<col width="50%">
+<col width="50%">
+</colgroup>
+<thead><tr class="header">
+<th>Column</th>
+<th>Meaning</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td><code>cohort_definition_id</code></td>
+<td>The cohort identifier, such as <code>208</code>.</td>
+</tr>
+<tr class="even">
+<td><code>subject_id</code></td>
+<td>A patient identifier present in the CDM’s <code>person</code>
+table.</td>
+</tr>
+<tr class="odd">
+<td><code>cohort_start_date</code></td>
+<td>Start of the patient’s study window.</td>
+</tr>
+<tr class="even">
+<td><code>cohort_end_date</code></td>
+<td>End of that window.</td>
+</tr>
+</tbody>
+</table>
 <div class="section level3">
 <h3 id="target-cohort-from-ohdsi-omop-database-">1. Target cohort from OHDSI OMOP database.<a class="anchor" aria-label="anchor" href="#target-cohort-from-ohdsi-omop-database-"></a>
 </h3>
-<p>If your cohort is defined in ATLAS, you can use its unique cohort ID.
-Ensure the cohort is generated within ATLAS on the CDM instance.</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create target table from OMOP CDM instance (ATLAS's cohort id)</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span></span>
-<span><span class="va">cohortsTableName</span> <span class="op">=</span> <span class="st">'cohort'</span></span>
-<span><span class="va">targetCohortId</span> <span class="op">=</span> <span class="fl">1403</span></span>
-<span></span>
-<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromCohortTable.html">cohortFromCohortTable</a></span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, db <span class="op">=</span> <span class="va">db</span>,</span>
-<span>   tableName <span class="op">=</span> <span class="va">cohortsTableName</span>, schemaName <span class="op">=</span> <span class="va">cdmResultsSchema</span>, cohortId <span class="op">=</span> <span class="va">targetCohortId</span><span class="op">)</span></span></code></pre></div>
+<p>Suppose your cohort has been generated in ATLAS as cohort
+<code>208</code>, and its patient records are in the results schema’s
+<code>cohort</code> table:</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/cohortFromCohortTable.html">cohortFromCohortTable</a></span><span class="op">(</span></span>
+<span>  cdm <span class="op">=</span> <span class="va">cdm</span>,</span>
+<span>  db <span class="op">=</span> <span class="va">db</span>,</span>
+<span>  tableName <span class="op">=</span> <span class="st">"cohort"</span>,</span>
+<span>  schemaName <span class="op">=</span> <span class="va">cdmResultsSchema</span>,</span>
+<span>  cohortId <span class="op">=</span> <span class="fl">208</span></span>
+<span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">targetTable</span><span class="op">)</span></span></code></pre></div>
+<p>Use your own cohort ID if it differs. The following alternatives
+create the same kind of target table; choose one source.</p>
 </div>
 <div class="section level3">
 <h3 id="target-cohort-from-json-description-file-">2. Target cohort from JSON description file.<a class="anchor" aria-label="anchor" href="#target-cohort-from-json-description-file-"></a>
 </h3>
-<p>If you have the JSON expression of the cohort (exportable from
-ATLAS), you can import the cohort directly. The package also ships
-example JSON cohorts in <code>inst/example/example_json/</code>, for
-example <code>inst/example/example_json/lung/cohort.json</code>
-(installed path shown below).</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create target table from a JSON</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="va">pathToJSON</span> <span class="op">=</span> <span class="st">'/path/to/atlas_json'</span></span>
-<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromJSON.html">cohortFromJSON</a></span><span class="op">(</span>pathToJSON <span class="op">=</span> <span class="va">pathToJSON</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span></code></pre></div>
-<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co"># Example bundled with CohortContrast:</span></span>
-<span><span class="va">exampleJsonDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example/example_json/lung"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/list.files.html" class="external-link">list.files</a></span><span class="op">(</span><span class="va">exampleJsonDir</span>, pattern <span class="op">=</span> <span class="st">".json$"</span>, full.names <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span>
-<span><span class="co"># [1] ".../example_json/lung/cohort.json"</span></span>
-<span></span>
-<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromJSON.html">cohortFromJSON</a></span><span class="op">(</span>pathToJSON <span class="op">=</span> <span class="va">exampleJsonDir</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span></code></pre></div>
+<p>Use an ATLAS cohort-definition folder. For example, the package
+includes a lung cancer definition:</p>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">jsonDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example/example_json/lung"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
+<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/cohortFromJSON.html">cohortFromJSON</a></span><span class="op">(</span>pathToJSON <span class="op">=</span> <span class="va">jsonDir</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level3">
 <h3 id="target-cohort-from-a-csv-file-">3. Target cohort from a CSV file.<a class="anchor" aria-label="anchor" href="#target-cohort-from-a-csv-file-"></a>
 </h3>
-<p>We can import the target table from a CSV. The file should have the
-same columns as present inside a cohort table (cohort_definition_id,
-subject_id, cohort_start_date, cohort_end_date).</p>
-<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create target table from a CSV</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="va">pathToCsv</span> <span class="op">=</span> <span class="st">'/path/to/cohort.csv'</span></span>
-<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromCSV.html">cohortFromCSV</a></span><span class="op">(</span>pathToCsv <span class="op">=</span> <span class="va">pathToCsv</span>, cohortId <span class="op">=</span> <span class="fl">2</span><span class="op">)</span></span></code></pre></div>
+<p>The CSV needs the four columns listed above:</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/cohortFromCSV.html">cohortFromCSV</a></span><span class="op">(</span>pathToCsv <span class="op">=</span> <span class="st">"cohort.csv"</span>, cohortId <span class="op">=</span> <span class="fl">208</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level3">
 <h3 id="target-cohort-from-a-table">4. Target cohort from a table<a class="anchor" aria-label="anchor" href="#target-cohort-from-a-table"></a>
 </h3>
-<p>We can also use a table in our memory.</p>
-<div class="sourceCode" id="cb12"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create target table</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="co"># Create a cohort table with a 1-year follow-up window after cohort start</span></span>
-<span><span class="va">data</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span>
-<span>  <span class="op">~</span><span class="va">cohort_definition_id</span>, <span class="op">~</span><span class="va">subject_id</span>, <span class="op">~</span><span class="va">cohort_start_date</span>,</span>
-<span>  <span class="fl">1</span>, <span class="fl">4804</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1997-03-23'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">1</span>, <span class="fl">4861</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1982-06-02'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">1</span>, <span class="fl">1563</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1977-06-25'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">1</span>, <span class="fl">2830</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'2006-08-11'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">1</span>, <span class="fl">1655</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'2004-09-29'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">2</span>, <span class="fl">5325</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1982-06-02'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">2</span>, <span class="fl">3743</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1997-03-23'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">2</span>, <span class="fl">2980</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'2004-09-29'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">2</span>, <span class="fl">1512</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'2006-08-11'</span><span class="op">)</span>,</span>
-<span>  <span class="fl">2</span>, <span class="fl">2168</span>, <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="st">'1977-06-25'</span><span class="op">)</span></span>
-<span><span class="op">)</span> <span class="op">|&gt;</span></span>
-<span>  <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/mutate.html" class="external-link">mutate</a></span><span class="op">(</span>cohort_end_date <span class="op">=</span> <span class="va">cohort_start_date</span> <span class="op">+</span> <span class="fl">365</span><span class="op">)</span></span>
-<span></span>
-<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromDataTable.html">cohortFromDataTable</a></span><span class="op">(</span>data <span class="op">=</span> <span class="va">data</span>, cohortId <span class="op">=</span> <span class="fl">2</span><span class="op">)</span></span></code></pre></div>
-<p>For cases 2-4 you do not have to specify the <code>cohortId</code>
-parameter inside the function call, but when multiple cohorts present it
-is advised.</p>
+<p>You can also supply a data frame. These three patient IDs are
+illustrative; replace them with real CDM patients and the dates relevant
+to your study.</p>
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">cohort</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span></span>
+<span>  cohort_definition_id <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/rep.html" class="external-link">rep</a></span><span class="op">(</span><span class="fl">208L</span>, <span class="fl">3</span><span class="op">)</span>,</span>
+<span>  subject_id <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">1001L</span>, <span class="fl">1002L</span>, <span class="fl">1003L</span><span class="op">)</span>,</span>
+<span>  cohort_start_date <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"2020-01-01"</span>, <span class="st">"2020-02-01"</span>, <span class="st">"2020-03-01"</span><span class="op">)</span><span class="op">)</span>,</span>
+<span>  cohort_end_date <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/as.Date.html" class="external-link">as.Date</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"2020-12-31"</span>, <span class="st">"2021-01-31"</span>, <span class="st">"2021-02-28"</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="op">)</span></span>
+<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/cohortFromDataTable.html">cohortFromDataTable</a></span><span class="op">(</span>data <span class="op">=</span> <span class="va">cohort</span>, cohortId <span class="op">=</span> <span class="fl">208</span><span class="op">)</span></span></code></pre></div>
 </div>
 </div>
 <div class="section level2">
 <h2 id="building-a-control-cohort">Building a control cohort<a class="anchor" aria-label="anchor" href="#building-a-control-cohort"></a>
 </h2>
-<p>The control cohort is a cohort that the target cohort is compared
-against. This means we will check the proportions of each concept
-occurrence between the two cohorts. The result of the analysis is
-heavily dependent on both of them, therefore they should be selected
-with care.</p>
-<p>The control cohort can be generated the same way the target cohort
-has been shown to be generated in examples 1-4. But there are a few
-automatic ways the package <code>CohortContrast</code> provides:</p>
+<p>A control table defines the patients and periods used for comparison.
+It has the same four columns as the target table. You can import your
+own control cohort with the same helpers, or generate one of the
+following.</p>
 <div class="section level3">
 <h3 id="control-cohort-based-on-matches">1. Control cohort based on matches<a class="anchor" aria-label="anchor" href="#control-cohort-based-on-matches"></a>
 </h3>
-<p>One of the scientific approaches is to select matches from the
-database (based on age and sex). There are parameters such as
-<code>ratio</code> which shown how many controls we want for each case.
-Also <code>min</code> (at least that many matches error otherwise) and
-<code>max</code> (at maximum n matches) parameters can be used.</p>
-<div class="sourceCode" id="cb13"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create control cohort table based on matches</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="va">controlTable</span> <span class="op">=</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/createControlCohortMatching.html">createControlCohortMatching</a></span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, targetTable <span class="op">=</span> <span class="va">targetTable</span>, ratio <span class="op">=</span> <span class="fl">4</span><span class="op">)</span></span></code></pre></div>
+<p>Request three age- and sex-matched controls for each target
+patient:</p>
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">matchedTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/createControlCohortMatching.html">createControlCohortMatching</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, ratio <span class="op">=</span> <span class="fl">3</span><span class="op">)</span></span></code></pre></div>
 </div>
 <div class="section level3">
 <h3 id="control-cohort-based-on-inverse-controls">2. Control cohort based on inverse controls<a class="anchor" aria-label="anchor" href="#control-cohort-based-on-inverse-controls"></a>
 </h3>
-<p>Sometimes it makes the most sense to use inverse controls (the same
-subjects during observation period not described in target cohort). This
-is the case for example if we want to see the contrast after a
-diagnosis.</p>
-<div class="sourceCode" id="cb14"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Create control cohort table based on inverse controls</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="va">controlTable</span> <span class="op">=</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, targetTable <span class="op">=</span> <span class="va">targetTable</span><span class="op">)</span></span></code></pre></div>
+<p>Use the target patients’ observed periods outside their target
+windows:</p>
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">selfTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span><span class="op">)</span></span></code></pre></div>
+<p><a href="a01_execution.html">Execution</a> adds these as two named
+comparisons of the same target cohort.</p>
 </div>
 </div>
 <div class="section level2">
 <h2 id="other-considerations">Other considerations<a class="anchor" aria-label="anchor" href="#other-considerations"></a>
 </h2>
-<p>If you have constructed the cohorts by hand it is strongly advised to
-check and resolve overlap conflicts as well as conflicts with
-observation period inside the OMOP CDM.</p>
-<div class="sourceCode" id="cb15"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Resolve conflicts</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">#################################################################################</span></span>
-<span><span class="va">targetTable</span> <span class="op">=</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/resolveCohortTableOverlaps.html">resolveCohortTableOverlaps</a></span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, cohortTable <span class="op">=</span> <span class="va">targetTable</span><span class="op">)</span></span>
-<span><span class="va">controlTable</span> <span class="op">=</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/resolveCohortTableOverlaps.html">resolveCohortTableOverlaps</a></span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, cohortTable <span class="op">=</span> <span class="va">controlTable</span><span class="op">)</span></span></code></pre></div>
-<div class="sourceCode" id="cb16"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="co"># Close DB connection when done</span></span>
-<span><span class="fu">DBI</span><span class="fu">::</span><span class="fu"><a href="https://dbi.r-dbi.org/reference/dbDisconnect.html" class="external-link">dbDisconnect</a></span><span class="op">(</span><span class="va">db</span><span class="op">)</span></span></code></pre></div>
+<p>For manually defined cohorts, check for overlapping intervals and
+periods outside the CDM’s observation periods:</p>
+<div class="sourceCode" id="cb10"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/resolveCohortTableOverlaps.html">resolveCohortTableOverlaps</a></span><span class="op">(</span>cohortTable <span class="op">=</span> <span class="va">targetTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span></code></pre></div>
+<p>Apply the same check to any manually defined control table. Keep the
+database connection open for the analysis in <a href="a01_execution.html">Execution</a>. When you have finished all
+database work, close it with <code>DBI::dbDisconnect(db)</code>.</p>
+</div>
+<div class="section level2">
+<h2 id="configuring-python-dependencies-for-gui-and-summary-precompute">Configuring Python dependencies (for GUI and summary
+precompute)<a class="anchor" aria-label="anchor" href="#configuring-python-dependencies-for-gui-and-summary-precompute"></a>
+</h2>
+<p>Study extraction, mapping, saving and reading summaries run in R. The
+Viewer, summary precomputation and plot exports also need Python:</p>
+<div class="sourceCode" id="cb11"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="../reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/checkPythonDeps.html">checkPythonDeps</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="co"># If dependencies are missing or incompatible:</span></span>
+<span><span class="co"># installPythonDeps()</span></span></code></pre></div>
+<p>HTML export needs no browser installation. PNG export uses Kaleido
+with an installed Chrome or Chromium executable.</p>
+</div>
+<div class="section level2">
+<h2 id="air-gapped-server-setup">Air-gapped server setup<a class="anchor" aria-label="anchor" href="#air-gapped-server-setup"></a>
+</h2>
+<p>For an offline deployment, follow <a href="a10_air_gapped_server_setup.html">Air-gapped Server Setup</a>.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

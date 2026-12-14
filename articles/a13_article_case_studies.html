@@ -84,6 +84,24 @@
     
     
 <div class="section level2">
+<h2 id="historical-outputs-cohortcontrast-1-0-0">Historical outputs: CohortContrast 1.0.0<a class="anchor" aria-label="anchor" href="#historical-outputs-cohortcontrast-1-0-0"></a>
+</h2>
+<p>The published outputs described here were generated with
+<strong>CohortContrast 1.0.0</strong>. The code below retains the
+original 1.0.0 workflow. For reproduction, use the <a href="https://github.com/HealthInformaticsUT/CohortContrast/blob/70fd95b0d6b6a586e95ec93005ce8ee801238609/vignettes/a13_article_case_studies.Rmd" class="external-link">original
+versioned script</a> and the package versions listed below.</p>
+<p>Use a separate R session and library to retain your current 1.1.0
+installation. With <code>remotes</code> already installed:</p>
+<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">historicalLibrary</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/path.expand.html" class="external-link">path.expand</a></span><span class="op">(</span><span class="st">"~"</span><span class="op">)</span>, <span class="st">"R"</span>, <span class="st">"CohortContrast-1.0.0"</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/files2.html" class="external-link">dir.create</a></span><span class="op">(</span><span class="va">historicalLibrary</span>, recursive <span class="op">=</span> <span class="cn">TRUE</span>, showWarnings <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span>
+<span><span class="fu">remotes</span><span class="fu">::</span><span class="fu">install_version</span><span class="op">(</span></span>
+<span>  <span class="st">"CohortContrast"</span>, version <span class="op">=</span> <span class="st">"1.0.0"</span>, repos <span class="op">=</span> <span class="st">"https://cran.r-project.org"</span>,</span>
+<span>  lib <span class="op">=</span> <span class="va">historicalLibrary</span>, upgrade <span class="op">=</span> <span class="st">"never"</span></span>
+<span><span class="op">)</span></span>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span>, lib.loc <span class="op">=</span> <span class="va">historicalLibrary</span><span class="op">)</span></span></code></pre></div>
+</div>
+<div class="section level2">
 <h2 id="goal">Goal<a class="anchor" aria-label="anchor" href="#goal"></a>
 </h2>
 <p>This vignette documents the code used to generate the article-style
@@ -457,7 +475,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="required-environment-variables">Required environment variables<a class="anchor" aria-label="anchor" href="#required-environment-variables"></a>
 </h2>
-<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Database connection settings expected by the helper below.</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_NAME"</span><span class="op">)</span></span>
 <span><span class="fu"><a href="https://rdrr.io/r/base/Sys.getenv.html" class="external-link">Sys.getenv</a></span><span class="op">(</span><span class="st">"DB_HOST"</span><span class="op">)</span></span>
@@ -473,7 +491,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="connect-to-the-omop-database">Connect to the OMOP database<a class="anchor" aria-label="anchor" href="#connect-to-the-omop-database"></a>
 </h2>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://darwin-eu.github.io/CDMConnector/" class="external-link">CDMConnector</a></span><span class="op">)</span></span>
 <span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://dbi.r-dbi.org" class="external-link">DBI</a></span><span class="op">)</span></span>
@@ -511,7 +529,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="define-study-cases">Define study cases<a class="anchor" aria-label="anchor" href="#define-study-cases"></a>
 </h2>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Each case points to a directory containing one ATLAS cohort JSON definition.</span></span>
 <span><span class="co"># Add future studies by inserting a new row here.</span></span>
 <span><span class="va">cases</span> <span class="op">&lt;-</span> <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tribble.html" class="external-link">tribble</a></span><span class="op">(</span></span>
@@ -527,7 +545,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="build-the-target-cohort">Build the target cohort<a class="anchor" aria-label="anchor" href="#build-the-target-cohort"></a>
 </h2>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">buildTargetTable</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">cdm</span>, <span class="va">jsonDir</span><span class="op">)</span> <span class="op">{</span></span>
 <span>  <span class="co"># Generate the target cohort from the JSON definition.</span></span>
 <span>  <span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/cohortFromJSON.html">cohortFromJSON</a></span><span class="op">(</span></span>
@@ -550,7 +568,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="build-the-visit-based-control-cohort">Build the visit-based control cohort<a class="anchor" aria-label="anchor" href="#build-the-visit-based-control-cohort"></a>
 </h2>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">buildVisitBasedControl</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, <span class="va">lookbackDays</span> <span class="op">=</span> <span class="fl">1095L</span>, <span class="va">followupDays</span> <span class="op">=</span> <span class="fl">365L</span><span class="op">)</span> <span class="op">{</span></span>
 <span>  <span class="co"># Shift the target windows backwards to define the control-search anchor.</span></span>
 <span>  <span class="va">controlSeed</span> <span class="op">&lt;-</span> <span class="va">targetTable</span> <span class="op"><a href="https://magrittr.tidyverse.org/reference/pipe.html" class="external-link">%&gt;%</a></span></span>
@@ -604,7 +622,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="keep-only-the-final-selected-concepts">Keep only the final selected concepts<a class="anchor" aria-label="anchor" href="#keep-only-the-final-selected-concepts"></a>
 </h2>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">trimFinalStudy</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">data</span><span class="op">)</span> <span class="op">{</span></span>
 <span>  <span class="co"># selectedFeatureData is the final selected concept set after statistical</span></span>
 <span>  <span class="co"># filtering and optional post-processing.</span></span>
@@ -640,7 +658,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="run-one-final-mapped-study">Run one final mapped study<a class="anchor" aria-label="anchor" href="#run-one-final-mapped-study"></a>
 </h2>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="va">runArticleCase</span> <span class="op">&lt;-</span> <span class="kw">function</span><span class="op">(</span><span class="va">cdm</span>, <span class="va">jsonDir</span>, <span class="va">studyName</span>, <span class="va">summaryRoot</span>, <span class="va">scratchRoot</span><span class="op">)</span> <span class="op">{</span></span>
 <span>  <span class="co"># Build the target and control cohorts for the selected case.</span></span>
 <span>  <span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu">buildTargetTable</span><span class="op">(</span>cdm <span class="op">=</span> <span class="va">cdm</span>, jsonDir <span class="op">=</span> <span class="va">jsonDir</span><span class="op">)</span></span>
@@ -654,12 +672,12 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <span>    targetTable <span class="op">=</span> <span class="va">targetTable</span>,</span>
 <span>    controlTable <span class="op">=</span> <span class="va">controlTable</span>,</span>
 <span>    pathToResults <span class="op">=</span> <span class="va">scratchRoot</span>,</span>
-<span>    minEnrichmentRatio <span class="op">=</span> <span class="fl">1</span>,</span>
+<span>    prevalenceCutOff <span class="op">=</span> <span class="fl">1</span>,</span>
 <span>    getSourceData <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>    runChi2YTests <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>    runLogitTests <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>    createOutputFiles <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>    studyName <span class="op">=</span> <span class="va">studyName</span>,</span>
+<span>    complName <span class="op">=</span> <span class="va">studyName</span>,</span>
 <span>    runRemoveTemporalBias <span class="op">=</span> <span class="cn">TRUE</span>,</span>
 <span>    removeTemporalBiasArgs <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span></span>
 <span>      removeIdentified <span class="op">=</span> <span class="cn">TRUE</span></span>
@@ -682,7 +700,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <span>  <span class="co"># Keep only the concepts that survived the statistical and post-processing</span></span>
 <span>  <span class="co"># pipeline, then write one temporary patient-mode study folder.</span></span>
 <span>  <span class="va">result</span> <span class="op">&lt;-</span> <span class="fu">trimFinalStudy</span><span class="op">(</span><span class="va">result</span><span class="op">)</span></span>
-<span>  <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">result</span>, <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">scratchRoot</span>, <span class="va">studyName</span><span class="op">)</span><span class="op">)</span></span>
+<span>  <span class="fu">CohortContrast</span><span class="fu">:::</span><span class="fu"><a href="../reference/saveResult.html">saveResult</a></span><span class="op">(</span><span class="va">result</span>, <span class="va">scratchRoot</span><span class="op">)</span></span>
 <span></span>
 <span>  <span class="co"># Create the summary-mode study from the temporary patient-mode study.</span></span>
 <span>  <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
@@ -700,7 +718,7 @@ environment equivalent to the ICD10 atlas-generation workflow.</p>
 <div class="section level2">
 <h2 id="run-all-configured-cases">Run all configured cases<a class="anchor" aria-label="anchor" href="#run-all-configured-cases"></a>
 </h2>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
+<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># Directory that will keep the published summary-mode study folders.</span></span>
 <span><span class="va">summaryRoot</span> <span class="op">&lt;-</span> <span class="st">"article_studies"</span></span>
 <span></span>

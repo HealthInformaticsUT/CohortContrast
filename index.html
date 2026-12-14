@@ -74,216 +74,131 @@
 <div class="page-header"><h1 id="cohortcontrast">CohortContrast<a class="anchor" aria-label="anchor" href="#cohortcontrast"></a>
 </h1></div>
 <p><a href="https://CRAN.R-project.org/package=CohortContrast" class="external-link"><img src="https://www.r-pkg.org/badges/version/CohortContrast" alt="CRAN status"></a></p>
-<p>The goal of CohortContrast is to facilitate the comparison between cohorts in specified domains across all OMOP CDM datasets. It enables users to analyze and visualize the contrast between target and control cohorts effectively.</p>
+<p>CohortContrast helps you find clinical concepts that are more common in one cohort than another. Use an OMOP CDM to compare diagnoses, treatments and other recorded events, then explore their timing and patient groups in the Viewer.</p>
 <div class="section level2">
 <h2 id="installation">Installation<a class="anchor" aria-label="anchor" href="#installation"></a>
 </h2>
-<p>Install the released version from CRAN:</p>
+<p>The examples below use <strong>CohortContrast 1.1.0 or later</strong>, available from GitHub:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/install.packages.html" class="external-link">install.packages</a></span><span class="op">(</span><span class="st">"CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>Install the published GitHub revision with:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="co"># install.packages("devtools")</span></span>
-<span><span class="fu">devtools</span><span class="fu">::</span><span class="fu">install_github</span><span class="op">(</span><span class="st">"HealthInformaticsUT/CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>The named-comparison workflow, occurrence selection and mapping examples below require <strong>CohortContrast 1.1.0 or later</strong>. Check your installation before using them:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="fu"><a href="https://rdrr.io/r/utils/packageDescription.html" class="external-link">packageVersion</a></span><span class="op">(</span><span class="st">"CohortContrast"</span><span class="op">)</span></span></code></pre></div>
-<p>During release preparation, these docs may describe an unreleased candidate. Install its supplied source archive or local checkout to try that candidate; CRAN and <code>install_github()</code> only provide versions already published there, not uncommitted local changes. Restart R and the Viewer after replacing the package.</p>
-</div>
-<div class="section level2">
-<h2 id="start-here">Start here<a class="anchor" aria-label="anchor" href="#start-here"></a>
-</h2>
-<table class="table">
-<colgroup>
-<col width="50%">
-<col width="50%">
-</colgroup>
-<thead><tr>
-<th>Your task</th>
-<th>Guide</th>
-</tr></thead>
-<tbody>
-<tr>
-<td>Try the bundled study without a database</td>
-<td><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a01_execution.html">Execution</a></td>
-</tr>
-<tr>
-<td>Connect to an OMOP CDM and define cohorts</td>
-<td><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html">Setup</a></td>
-</tr>
-<tr>
-<td>Compare several controls and record concept decisions</td>
-<td><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">Iterative comparisons</a></td>
-</tr>
-<tr>
-<td>Explore a saved patient or aggregate study</td>
-<td><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a02_interface.html">Graphical user interface</a></td>
-</tr>
-<tr>
-<td>Prepare an offline deployment</td>
-<td><a href="https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.html">Air-gapped server setup</a></td>
-</tr>
-</tbody>
-</table>
+<span><span class="fu">devtools</span><span class="fu">::</span><span class="fu">install_github</span><span class="op">(</span><span class="st">"HealthInformaticsUT/CohortContrast"</span><span class="op">)</span></span>
+<span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span></code></pre></div>
+<p>You can also install the CRAN release with <code>install.packages("CohortContrast")</code>. Check <code>packageVersion("CohortContrast")</code> before using the examples below.</p>
 </div>
 <div class="section level2">
 <h2 id="usage">Usage<a class="anchor" aria-label="anchor" href="#usage"></a>
 </h2>
-<p>Try the bundled <code>lc500</code> study without a database connection. Loading, inspection, mapping, saving and reading summaries run in R. The installed demonstration exercises named comparisons, occurrence views and logged decisions with those R-only steps by default:</p>
-<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/source.html" class="external-link">source</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"release_candidate_demo.R"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-<p>It creates a fresh temporary output folder. To also test summaries and HTML with an existing Python environment, set <code>CC_DEMO_PYTHON=true</code> and <code>CC_DEMO_PYTHON_PATH</code> before running it. The demo does not install packages, create an environment or open a browser.</p>
-<p>HTML export, summary precomputation and the Viewer need Python. Configure an environment and check it before installing any missing dependencies:</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/checkPythonDeps.html">checkPythonDeps</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co"># If the check reports missing or incompatible dependencies:</span></span>
-<span><span class="co"># installPythonDeps()</span></span></code></pre></div>
-<p>PNG export also needs Chrome or Chromium installed on the machine. The Python requirements include Plotly &gt;= 6.1.1 and Kaleido &gt;= 1.0.0; <code><a href="reference/installPythonDeps.html">installPythonDeps()</a></code> installs these packages but does not install a browser. Kaleido uses an existing browser in headless mode. If it cannot find the browser, set <code>BROWSER_PATH</code> to its executable before exporting. HTML export does not need Chrome or Chromium.</p>
-<p>The complete example below is also installed as <code>example/quick_start.R</code>:</p>
-<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
-<span><span class="va">result</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span></span>
-<span>  <span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">result</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">result</span><span class="op">$</span><span class="va">data_features</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CONCEPT_ID"</span>, <span class="st">"CONCEPT_NAME"</span>, <span class="st">"TARGET_SUBJECT_PREVALENCE"</span><span class="op">)</span><span class="op">]</span><span class="op">)</span></span>
-<span></span>
-<span><span class="co"># Merge radiotherapy and its treatment planning; both IDs occur in lc500.</span></span>
-<span><span class="va">mapping</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/data.frame.html" class="external-link">data.frame</a></span><span class="op">(</span></span>
-<span>  CONCEPT_ID <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="fl">4008211</span>, <span class="fl">4176729</span><span class="op">)</span>,</span>
-<span>  NEW_CONCEPT_ID <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="op">-</span><span class="fl">1001</span>, <span class="op">-</span><span class="fl">1001</span><span class="op">)</span>,</span>
-<span>  NEW_CONCEPT_NAME <span class="op">=</span> <span class="st">"Radiotherapy and planning"</span></span>
-<span><span class="op">)</span></span>
-<span><span class="va">mapped</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/applyConceptMapping.html">applyConceptMapping</a></span><span class="op">(</span><span class="va">result</span>, <span class="va">mapping</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">mapped</span><span class="op">)</span></span>
-<span></span>
-<span><span class="va">outputDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span><span class="st">"cohortcontrast_quick_start_"</span>, tmpdir <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempdir</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/files2.html" class="external-link">dir.create</a></span><span class="op">(</span><span class="va">outputDir</span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span> <span class="co"># Select the configured environment in each new R session.</span></span>
-<span><span class="fu"><a href="reference/createViewerCompositePlot.html">createViewerCompositePlot</a></span><span class="op">(</span></span>
-<span>  <span class="va">mapped</span>, outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">outputDir</span>, <span class="st">"mapped.html"</span><span class="op">)</span>, timing <span class="op">=</span> <span class="st">"first"</span></span>
-<span><span class="op">)</span></span>
-<span><span class="va">studyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">mapped</span>, <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">outputDir</span>, <span class="st">"lc500_mapped"</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="va">summaryExport</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
-<span>  studyPath <span class="op">=</span> <span class="va">mapped</span>,</span>
-<span>  outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">outputDir</span>, <span class="st">"lc500_mapped_summary"</span><span class="op">)</span>,</span>
-<span>  clusterKValues <span class="op">=</span> <span class="fl">2</span>, conceptLimit <span class="op">=</span> <span class="fl">15</span>, minCellCount <span class="op">=</span> <span class="fl">5</span></span>
-<span><span class="op">)</span></span>
-<span><span class="va">summary</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/readSummary.html">readSummary</a></span><span class="op">(</span><span class="va">summaryExport</span><span class="op">$</span><span class="va">outputPath</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">summary</span><span class="op">)</span></span>
-<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">summary</span><span class="op">$</span><span class="va">tables</span><span class="op">$</span><span class="va">concept_summaries</span><span class="op">[</span><span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CONCEPT_ID"</span>, <span class="st">"CONCEPT_NAME"</span>, <span class="st">"patient_count"</span><span class="op">)</span><span class="op">]</span><span class="op">)</span></span>
-<span><span class="va">outputDir</span></span></code></pre></div>
-<p>Each run creates a fresh temporary output folder. The HTML file is self-contained and does not open a browser. Copy outputs elsewhere to keep them after the R session. <code><a href="reference/saveCohortContrastStudy.html">saveCohortContrastStudy()</a></code> takes the complete study-folder path and returns that path invisibly; an existing folder requires <code>overwrite = TRUE</code>. <code><a href="reference/precomputeSummary.html">precomputeSummary()</a></code> accepts either the result object or a saved study folder. When passing an object, supply <code>outputPath</code> explicitly.</p>
-<p>Mapping merges patient records, recalculates feature statistics and refreshes selected concepts. Unlisted concepts are retained, and the input is unchanged. Inspect <code>mapped$complementaryMappingTable</code> for mapping history. See the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a06_mappings_tab.html">mapping article</a> for repeated mappings and interpretation of updated statistics. An optional <code>HERITAGE</code> mapping column restricts the mapping to that domain; <code>ABSTRACTION_LEVEL</code> identifies its level and defaults to <code>-1</code>. Mapping tables without <code>HERITAGE</code> keep the existing behavior for merges across domains.</p>
-<p>For iterative analyses, use the <code>cdm</code> connection and <code>targetTable</code> defined in <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html">Setup</a>. Extract one target and add named comparisons from ordinary cohort tables:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">selfTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span><span class="op">)</span></span>
-<span><span class="va">matchedTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/createControlCohortMatching.html">createControlCohortMatching</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, ratio <span class="op">=</span> <span class="fl">3</span><span class="op">)</span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/prepareTarget.html">prepareTarget</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, domainsIncluded <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Drug"</span>, <span class="st">"Condition"</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"self"</span>, controlTable <span class="op">=</span> <span class="va">selfTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"matched"</span>, controlTable <span class="op">=</span> <span class="va">matchedTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"self"</span>, <span class="st">"matched"</span><span class="op">)</span><span class="op">)</span></span>
-<span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/automaticHierarchyCombineConcepts.html">automaticHierarchyCombineConcepts</a></span><span class="op">(</span><span class="va">study</span>, abstractionLevel <span class="op">=</span> <span class="op">-</span><span class="fl">1</span><span class="op">)</span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/setOccurrenceMode.html">setOccurrenceMode</a></span><span class="op">(</span><span class="va">study</span>, <span class="fl">2</span><span class="op">)</span></span>
-<span><span class="va">features</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="st">"self"</span><span class="op">)</span></span>
-<span><span class="va">decisions</span> <span class="op">&lt;-</span> <span class="va">features</span><span class="op">[</span><span class="op">!</span><span class="fu"><a href="https://rdrr.io/r/base/NA.html" class="external-link">is.na</a></span><span class="op">(</span><span class="va">features</span><span class="op">$</span><span class="va">CHI2Y</span><span class="op">)</span> <span class="op">&amp;</span> <span class="op">!</span><span class="va">features</span><span class="op">$</span><span class="va">CHI2Y</span>,</span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CONCEPT_ID"</span>, <span class="st">"ABSTRACTION_LEVEL"</span>, <span class="st">"HERITAGE"</span><span class="op">)</span><span class="op">]</span></span>
-<span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/nrow.html" class="external-link">nrow</a></span><span class="op">(</span><span class="va">decisions</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">decisions</span><span class="op">$</span><span class="va">reason</span> <span class="op">&lt;-</span> <span class="st">"CHI2Y is FALSE in self, occurrence 2"</span></span>
-<span>  <span class="va">groups</span> <span class="op">&lt;-</span> <span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_split.html" class="external-link">group_split</a></span><span class="op">(</span><span class="fu">dplyr</span><span class="fu">::</span><span class="fu"><a href="https://dplyr.tidyverse.org/reference/group_by.html" class="external-link">group_by</a></span><span class="op">(</span><span class="va">decisions</span>,</span>
-<span>    <span class="va">HERITAGE</span>, <span class="va">ABSTRACTION_LEVEL</span>, <span class="va">reason</span><span class="op">)</span><span class="op">)</span></span>
-<span>  <span class="kw">for</span> <span class="op">(</span><span class="va">group</span> <span class="kw">in</span> <span class="va">groups</span><span class="op">)</span> <span class="op">{</span></span>
-<span>    <span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/removeConcepts.html">removeConcepts</a></span><span class="op">(</span><span class="va">study</span>, <span class="va">group</span><span class="op">$</span><span class="va">CONCEPT_ID</span>,</span>
-<span>      reason <span class="op">=</span> <span class="va">group</span><span class="op">$</span><span class="va">reason</span><span class="op">[[</span><span class="fl">1</span><span class="op">]</span><span class="op">]</span>, sourceComparison <span class="op">=</span> <span class="st">"self"</span>,</span>
-<span>      heritage <span class="op">=</span> <span class="va">group</span><span class="op">$</span><span class="va">HERITAGE</span><span class="op">[[</span><span class="fl">1</span><span class="op">]</span><span class="op">]</span>,</span>
-<span>      abstractionLevel <span class="op">=</span> <span class="va">group</span><span class="op">$</span><span class="va">ABSTRACTION_LEVEL</span><span class="op">[[</span><span class="fl">1</span><span class="op">]</span><span class="op">]</span><span class="op">)</span></span>
-<span>  <span class="op">}</span></span>
-<span><span class="op">}</span></span>
-<span><span class="va">study</span><span class="op">$</span><span class="va">concept_log</span></span></code></pre></div>
-<p>Automatic hierarchy mapping plans merges separately within each domain from the retained shared target and all comparators. It preserves the selected occurrence and any comparison-specific target subset. Each comparison keeps its own independently calculated statistics.</p>
-<p>Hierarchy mapping defaults to <code>allowOnlyMinors = TRUE</code>: each child’s current target prevalence must be no greater than the next observed parent’s original prevalence. Parent growth cannot loosen that threshold. Merges proceed through observed intermediates in separate rounds, and a failed step cannot be bypassed after its parent merges farther upward. Frozen thresholds and parent links survive saving and reloading. Use a pre-hierarchy backup when applying this rule to an older mapped study; original separate concepts cannot be reconstructed from already merged records. Explicit <code>FALSE</code> disables the prevalence check.</p>
-<p>Keep <code>CONCEPT_ID</code>, <code>ABSTRACTION_LEVEL</code> and <code>HERITAGE</code> together when deciding which rows to remove. A passing <code>visit_occurrence</code> row can share an ID with a failed <code>visit_detail</code> row. Grouping by domain, level and reason applies each decision to its intended keys. The example uses the selected second-occurrence view of <code>self</code> as its evidence; the recorded removal then applies across the study.</p>
-<p><code>setActiveComparison(study, "matched")</code> switches all legacy data views together. <code><a href="reference/applyConceptMapping.html">applyConceptMapping()</a></code> maps the target and every comparator and recalculates their results. Saving and summary export preserve all named comparisons; the Viewer’s Comparison selector works in both patient and summary modes. Comparison names do not choose paired or matched-set statistical tests. See the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">iterative-comparison workflow</a> for observation windows, population subsets, coverage and decision logs.</p>
 <div class="section level3">
-<h3 id="all-records-or-a-numbered-retained-occurrence">All records or a numbered retained occurrence<a class="anchor" aria-label="anchor" href="#all-records-or-a-numbered-retained-occurrence"></a>
+<h3 id="id_1-choose-your-target-cohort">1. Choose your target cohort<a class="anchor" aria-label="anchor" href="#id_1-choose-your-target-cohort"></a>
 </h3>
-<p>To anchor event times at a fixed state-entry offset, use <code>study &lt;- setTimeOrigin(study, offsetDays = 90)</code>. An event on original day 100 then appears on day 10 in the target and every comparator. The extracted window, cohort dates, counts, tests and age reference are retained. The setting is absolute: repeat 90 without another shift, or use 0 to restore the original origin. Save the patient study and regenerate summaries after changing it.</p>
-<p>Select one occurrence view across all comparisons, or query another view without changing the object’s current mode:</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">secondView</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/setOccurrenceMode.html">setOccurrenceMode</a></span><span class="op">(</span><span class="va">study</span>, <span class="fl">2</span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">secondView</span>, comparison <span class="op">=</span> <span class="st">"matched"</span><span class="op">)</span></span>
-<span><span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">secondView</span>, comparison <span class="op">=</span> <span class="st">"matched"</span>, occurrence <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="cn">NA</span>, <span class="fl">1</span>, <span class="fl">2</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="va">allView</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/setOccurrenceMode.html">setOccurrenceMode</a></span><span class="op">(</span><span class="va">secondView</span>, <span class="cn">NA</span><span class="op">)</span></span></code></pre></div>
-<p><code>OCCURRENCE</code> labels each concept’s feature row: <code>NA</code> means all retained records; integers 1 through 10 select that numbered occurrence. <code>"all"</code> and <code>"first"</code> remain accepted names for <code>NA</code> and <code>1</code>. Numbered occurrences use each patient’s sorted, unique finite timings, separately by population, concept, abstraction level and domain. For example, timings <code>c(-2, -2, 4, 9)</code> have second occurrence <code>4</code>; duplicate <code>-2</code> records do not create another occurrence.</p>
-<p>Patients without the requested occurrence stay in the cohort denominator. Counts, prevalence, tests and selected features reflect the requested occurrence; concepts with no qualifying patients keep a row with zero counts. Unknown timing can preserve first-occurrence presence but cannot establish later occurrences. Stacked getter results keep the original concept IDs and distinguish their rows by <code>OCCURRENCE</code>. Canonical records remain intact, mapping merges those records before ranking, and switching views does not recreate removed concepts.</p>
-<p>These are <strong>relative timings retained in the study</strong>, including negative values, and do not establish first-ever history. Separate cohort intervals are pooled without episode identifiers, so their relative order need not match absolute date order across intervals. See the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">iterative-comparison workflow</a> for the selection, persistence and summary-view behavior.</p>
-<p>For a new database-backed analysis, the main selection arguments are:</p>
+<p>The target is the group you want to study. This example reads cohort <strong>208</strong> from a results schema’s <code>cohort</code> table. It assumes you already have a database connection called <code>db</code> and a CDM reference called <code>cdm</code>; see <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html">Setup</a> for the connection code.</p>
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">cdmResultsSchema</span> <span class="op">&lt;-</span> <span class="st">"my_results_schema"</span> <span class="co"># Change to your results schema.</span></span>
+<span></span>
+<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/cohortFromCohortTable.html">cohortFromCohortTable</a></span><span class="op">(</span></span>
+<span>  cdm <span class="op">=</span> <span class="va">cdm</span>,</span>
+<span>  db <span class="op">=</span> <span class="va">db</span>,</span>
+<span>  tableName <span class="op">=</span> <span class="st">"cohort"</span>,</span>
+<span>  schemaName <span class="op">=</span> <span class="va">cdmResultsSchema</span>,</span>
+<span>  cohortId <span class="op">=</span> <span class="fl">208</span></span>
+<span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">targetTable</span><span class="op">)</span></span></code></pre></div>
+<p><code>targetTable</code> has one row per patient and observation interval:</p>
 <table class="table">
 <colgroup>
-<col width="50%">
-<col width="50%">
+<col width="25%">
+<col width="25%">
+<col width="25%">
+<col width="25%">
 </colgroup>
 <thead><tr>
-<th>Argument</th>
-<th>Meaning</th>
+<th>cohort_definition_id</th>
+<th>subject_id</th>
+<th>cohort_start_date</th>
+<th>cohort_end_date</th>
 </tr></thead>
 <tbody>
 <tr>
-<td><code>studyName = NULL</code></td>
-<td>Optional study-folder name; generated when omitted.</td>
+<td>208</td>
+<td>101</td>
+<td>2020-01-15</td>
+<td>2021-01-14</td>
 </tr>
 <tr>
-<td><code>minEnrichmentRatio = 10</code></td>
-<td>Select concepts whose target/control prevalence ratio is strictly greater than the threshold.</td>
-</tr>
-<tr>
-<td><code>minTargetPrevalence = 0.005</code></td>
-<td>Target prevalence threshold used by optional correlation combining, expressed as a fraction: <code>0.01</code> means 1%. It does not filter the initial statistical screen.</td>
-</tr>
-<tr>
-<td><code>maxConcepts = FALSE</code></td>
-<td>Disable the concept-count limit. A positive count caps concepts per abstraction level before testing and selects the highest enrichment ratios afterward, replacing the enrichment cutoff for selection.</td>
+<td>208</td>
+<td>102</td>
+<td>2020-03-01</td>
+<td>2021-03-01</td>
 </tr>
 </tbody>
 </table>
-<p>Test settings also affect selection. The default <code>numCores</code> uses 20% of detected cores, with a minimum of one.</p>
-<p>Continue with the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">iterative-comparison guide</a> for the complete extraction, mapping, decision-log and persistence workflow. The package site is the canonical home for the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/index.html">articles</a> and <a href="https://healthinformaticsut.github.io/CohortContrast/reference/index.html">function reference</a>.</p>
+<p>The rows above illustrate the format. In your analysis, IDs and dates come from your own cohort. You can also build this table from a data frame, CSV or ATLAS JSON; <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html#building-a-target-cohort">Setup</a> shows each option.</p>
+</div>
+<div class="section level3">
+<h3 id="id_2-add-a-comparison">2. Add a comparison<a class="anchor" aria-label="anchor" href="#id_2-add-a-comparison"></a>
+</h3>
+<p>Here we extract diagnoses and drugs from the target and compare them with a matched cohort, requesting three controls per target patient:</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">controlTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/createControlCohortMatching.html">createControlCohortMatching</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, ratio <span class="op">=</span> <span class="fl">3</span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/prepareTarget.html">prepareTarget</a></span><span class="op">(</span></span>
+<span>  <span class="va">cdm</span>, <span class="va">targetTable</span>,</span>
+<span>  domainsIncluded <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Condition"</span>, <span class="st">"Drug"</span><span class="op">)</span>,</span>
+<span>  studyName <span class="op">=</span> <span class="st">"my_study"</span></span>
+<span><span class="op">)</span></span>
+<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"matched"</span>, controlTable <span class="op">=</span> <span class="va">controlTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
+<span><span class="va">features</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="st">"matched"</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">features</span><span class="op">)</span></span></code></pre></div>
+<p>You can add another comparison to the same target. For example, an inverse control uses the same patients’ observed time outside their target intervals:</p>
+<div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">selfTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span><span class="op">)</span></span>
+<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"self"</span>, controlTable <span class="op">=</span> <span class="va">selfTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
+<span><span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"matched"</span>, <span class="st">"self"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>Each comparison keeps its own results. Names such as <code>self</code> and <code>matched</code> are labels; the tests remain independent-cohort tests. See <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">Compare several populations</a> for mapping, concept removal and occurrence selection.</p>
+</div>
+<div class="section level3">
+<h3 id="id_3-save-and-explore">3. Save and explore<a class="anchor" aria-label="anchor" href="#id_3-save-and-explore"></a>
+</h3>
+<p>Save both comparisons together:</p>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"results/my_study"</span><span class="op">)</span></span></code></pre></div>
+<p>The Viewer needs a configured Python environment. Check it, then open the folder containing your studies:</p>
+<div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="fu"><a href="reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="fu"><a href="reference/checkPythonDeps.html">checkPythonDeps</a></span><span class="op">(</span><span class="op">)</span></span>
+<span><span class="co"># If dependencies are missing: installPythonDeps()</span></span>
+<span><span class="fu"><a href="reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span>dataDir <span class="op">=</span> <span class="st">"results"</span>, openBrowser <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div>
+<p>Open the printed URL, choose <code>my_study</code>, and switch between <code>matched</code> and <code>self</code> using <strong>Comparison</strong>. Use <strong>Occurrences</strong> to select all events or an occurrence number. Merges in the Viewer stay in memory until you click <strong>Save Study State Copy</strong>.</p>
 </div>
 </div>
 <div class="section level2">
-<h2 id="outputs">Outputs<a class="anchor" aria-label="anchor" href="#outputs"></a>
+<h2 id="try-it-without-a-database">Try it without a database<a class="anchor" aria-label="anchor" href="#try-it-without-a-database"></a>
 </h2>
-<p>The CohortContrast package generates the following outputs:</p>
-<ol style="list-style-type: decimal">
-<li>Running <code>CohortContrast</code> returns a list of tables (patient level summarised data for target and control) and saves a study folder with parquet files that can be analysed in the GUI directly.</li>
-<li>Using viewer helpers with <code>runCohortContrastViewer</code> generates plots from parquet-formatted results.</li>
-<li>Example studies are available under <code>inst/example/st</code>.</li>
-<li>Public study outputs can be explored at <a href="http://omop-apps.cloud.ut.ee/CohortContrast/" class="external-link uri">http://omop-apps.cloud.ut.ee/CohortContrast/</a>.</li>
-<li>A larger example with 1080 diagnosis-level outputs is available in the CohortContrast Atlas at <a href="http://omop-apps.cloud.ut.ee/CohortContrastAtlas/" class="external-link uri">http://omop-apps.cloud.ut.ee/CohortContrastAtlas/</a>.</li>
-</ol>
-<p><code>precomputeSummary(studyPath, minCellCount = 5)</code> also saves aggregate occurrence counts, patient-burden histograms and concept-pair timing tables. They are available through the returned <code>files</code> list and remain in the summary folder when it is compressed for transfer. See the <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a12_interpreting_summary_results_lc500s.html">summary-table documentation</a> for columns and disclosure rules. Set <code>generatorTables = FALSE</code> to omit those additional tables.</p>
-<p>Pair timing always requires at least five actual patients, including when <code>minCellCount</code> is zero or one. A larger setting raises that minimum. Unsupported pairs are omitted and unsupported counts remain missing; counts are never rounded up to meet the requirement.</p>
-<p>Load the aggregate folder in R without patient files or cluster assignments:</p>
-<div class="sourceCode" id="cb9"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">summary</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/readSummary.html">readSummary</a></span><span class="op">(</span><span class="st">"my_study_summary"</span><span class="op">)</span></span>
-<span><span class="va">summary</span><span class="op">$</span><span class="va">tables</span><span class="op">$</span><span class="va">occurrence_counts</span></span>
-<span><span class="va">summary</span><span class="op">$</span><span class="va">status</span></span>
-<span></span>
-<span><span class="fu"><a href="reference/createViewerCompositePlot.html">createViewerCompositePlot</a></span><span class="op">(</span></span>
-<span>  <span class="va">summary</span>, clusterK <span class="op">=</span> <span class="fl">3</span>, occurrence <span class="op">=</span> <span class="fl">1</span>,</span>
-<span>  showAge <span class="op">=</span> <span class="cn">TRUE</span>, showMale <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  outputPath <span class="op">=</span> <span class="st">"composite.html"</span></span>
-<span><span class="op">)</span></span></code></pre></div>
-<p>The Viewer’s global <strong>Occurrences</strong> selector chooses All or a numbered view from 1 through 10. <code>occurrence = 1</code> selects the complete first-occurrence analysis in an R export; <code><a href="reference/setOccurrenceMode.html">setOccurrenceMode()</a></code> selects it in a patient study. The separate R argument <code>timing = "first"</code> changes the timing display of an All view, suppressing ordinal rows and all-occurrence cluster timing overlays. It does not recalculate the prevalence tests. Older summaries must be re-exported to provide missing occurrence views. Age and male percentage remain optional. HTML exports work offline and do not open a browser automatically.</p>
-<div class="section level3">
-<h3 id="more-information">More information<a class="anchor" aria-label="anchor" href="#more-information"></a>
-</h3>
-<p>CohortContrast provides much more insight generation possibilities. See the package site for details: <a href="https://healthinformaticsut.github.io/CohortContrast/" class="uri">https://healthinformaticsut.github.io/CohortContrast/</a></p>
-<p>For feature requests create issues on Github or contact Markus Haug (<a href="mailto:markus.haug@ut.ee" class="email">markus.haug@ut.ee</a>) personally. Bug reports can be opened at <a href="https://github.com/HealthInformaticsUT/CohortContrast/issues" class="external-link uri">https://github.com/HealthInformaticsUT/CohortContrast/issues</a>.</p>
+<p>The package includes patient-level (<code>lc500</code>) and summary (<code>lc500s</code>) examples:</p>
+<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">exampleDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
+<span><span class="va">exampleStudy</span> <span class="op">&lt;-</span> <span class="fu"><a href="reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span><span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="va">exampleDir</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="fu"><a href="reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">exampleStudy</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>After configuring Python, use <code>runCohortContrastViewer(exampleDir)</code> to explore them. <a href="https://healthinformaticsut.github.io/CohortContrast/articles/a01_execution.html">Execution</a> also walks through analysis and saving.</p>
 </div>
+<div class="section level2">
+<h2 id="learn-more">Learn more<a class="anchor" aria-label="anchor" href="#learn-more"></a>
+</h2>
+<ul>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/articles/a00_introduction.html">Setup</a>: connect to a CDM and define cohort tables.</li>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/articles/a15_iterative_comparisons.html">Compare several populations</a>: add comparisons, map and remove concepts.</li>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/articles/a02_interface.html">Viewer guide</a>: explore plots and curate a study.</li>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/articles/a07_patient_vs_summary_mode.html">Patient and summary modes</a>: create aggregate results for sharing.</li>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/articles/a10_air_gapped_server_setup.html">Air-gapped setup</a>: run on an offline server.</li>
+<li>
+<a href="https://healthinformaticsut.github.io/CohortContrast/reference/index.html">Function reference</a>: arguments and detailed behavior.</li>
+</ul>
+<p>Questions or bugs? <a href="https://github.com/HealthInformaticsUT/CohortContrast/issues" class="external-link">Open an issue</a>.</p>
 </div>
 </div>
   </main><aside class="col-md-3"><div class="links">

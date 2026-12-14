@@ -86,208 +86,154 @@
 <div class="section level2">
 <h2 id="introduction">Introduction<a class="anchor" aria-label="anchor" href="#introduction"></a>
 </h2>
-<p>The <strong>Dashboard</strong> is the primary analysis surface in
-CohortContrast. It places event timing, prevalence, enrichment and
-patient-cluster summaries alongside the selected concepts.</p>
-<p>The example below shows the kind of concept-level summary that feeds
-the Dashboard table. Here we sort the bundled <code>lc500</code> study
-by target prevalence to inspect the most common concepts.</p>
-<div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/ns-load.html" class="external-link">requireNamespace</a></span><span class="op">(</span><span class="st">"nanoparquet"</span>, quietly <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">studyDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span>  <span class="va">study</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span><span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="va">studyDir</span><span class="op">)</span></span>
-<span></span>
-<span>  <span class="co"># Order concepts by target prevalence to mimic a common Dashboard review step.</span></span>
-<span>  <span class="va">dashboardPreview</span> <span class="op">&lt;-</span> <span class="va">study</span><span class="op">$</span><span class="va">data_features</span><span class="op">[</span></span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/order.html" class="external-link">order</a></span><span class="op">(</span><span class="va">study</span><span class="op">$</span><span class="va">data_features</span><span class="op">$</span><span class="va">TARGET_SUBJECT_PREVALENCE</span>, decreasing <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span>,</span>
-<span>    <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"CONCEPT_ID"</span>, <span class="st">"CONCEPT_NAME"</span>, <span class="st">"HERITAGE"</span>, <span class="st">"TARGET_SUBJECT_PREVALENCE"</span><span class="op">)</span></span>
-<span>  <span class="op">]</span></span>
-<span></span>
-<span>  <span class="fu">utils</span><span class="fu">::</span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">dashboardPreview</span>, <span class="fl">5</span><span class="op">)</span></span>
-<span><span class="op">}</span></span>
-<span><span class="co">#&gt;    CONCEPT_ID               CONCEPT_NAME             HERITAGE</span></span>
-<span><span class="co">#&gt; 1      443388    Malignant tumor of lung condition_occurrence</span></span>
-<span><span class="co">#&gt; 7     4032404               Bronchoscopy procedure_occurrence</span></span>
-<span><span class="co">#&gt; 11    4167262      Needle biopsy of lung procedure_occurrence</span></span>
-<span><span class="co">#&gt; 16       9202           Outpatient Visit         visit_detail</span></span>
-<span><span class="co">#&gt; 4     4182985 Diffusion capacity of lung          measurement</span></span>
-<span><span class="co">#&gt;    TARGET_SUBJECT_PREVALENCE</span></span>
-<span><span class="co">#&gt; 1                      0.966</span></span>
-<span><span class="co">#&gt; 7                      0.924</span></span>
-<span><span class="co">#&gt; 11                     0.910</span></span>
-<span><span class="co">#&gt; 16                     0.910</span></span>
-<span><span class="co">#&gt; 4                      0.742</span></span></code></pre></div>
-<p>The composite combines these summaries in one interactive view. The
-figure below illustrates the layout with synthetic data.</p>
+<p>The <strong>Dashboard</strong> puts event timing, prevalence and
+demographics side by side. Each row is a clinical concept. The figure
+below shows the 1.1.0 Viewer with the bundled <code>lc500</code>
+study.</p>
 <div class="float">
-<img src="../reference/figures/a03_dashboard_composite.png" alt="Dashboard composite plot"><div class="figcaption">Dashboard composite plot</div>
+<img src="../reference/figures/a03_dashboard_composite.png" alt="Dashboard composite plot in CohortContrast 1.1.0"><div class="figcaption">Dashboard composite plot in CohortContrast
+1.1.0</div>
 </div>
 </div>
 <div class="section level2">
 <h2 id="what-the-composite-shows">What the composite shows<a class="anchor" aria-label="anchor" href="#what-the-composite-shows"></a>
 </h2>
-<p>Each row represents a concept.</p>
 <ul>
 <li>
-<strong>Event timing</strong> shows the distribution of recorded
-occurrences. The circle marks the median and the thick line spans the
-interquartile range. The sidebar’s <strong>Occurrences</strong> selector
-chooses the analysis for the whole study: all retained records or one
-numbered occurrence per patient. Occurrence 1 uses the earliest retained
-event for that concept within the extracted window. Ordinal rows appear
-only in the all-occurrences view and use each patient’s corresponding
-distinct occurrence.</li>
+<strong>Event timing</strong>: the distribution of recorded event
+times. The circle marks the median; the thick line spans the
+interquartile range. Day zero is the cohort index unless you have set a
+different time origin.</li>
 <li>
-<strong>Prevalence / enrichment</strong> uses a filled point for
-target-cohort prevalence and an open point for comparison-cohort
-prevalence. The number below the points is the prevalence ratio.
-Selecting one cluster adds a diamond for that cluster’s prevalence; its
-hover reports enrichment against the same comparator population. Both
-values use the exact domain, abstraction level and occurrence. A
-measured zero is zero, a positive numerator over zero gives infinity,
-and missing values or zero over zero are unavailable. Small positive
-ratios retain enough precision to avoid displaying a false zero.</li>
+<strong>Prevalence / enrichment</strong>: a filled point for the
+target and an open point for the comparator. The number below is their
+prevalence ratio. Choosing one cluster adds a diamond for that cluster’s
+prevalence and its enrichment against the same comparator.</li>
 <li>
-<strong>Patient clusters</strong> show concept prevalence within
-each cluster. Blue means below overall target-cohort prevalence and
-orange means above it. The printed value is absolute prevalence; the
-color represents the difference from overall target prevalence. Hover
-shows both values and their signed percentage-point difference: 30%
-versus 20% is +10 percentage points. Median occurrence count and median
-timing appear when available, with hover-only detail in narrow cells.
-The cluster labels and sizes appear below this colour key.</li>
+<strong>Patient clusters</strong>: the percentage of patients with
+that concept in each cluster. Blue is below the overall target
+prevalence; orange is above it. The percentage is the cluster’s
+prevalence, while colour shows its difference from the target. For
+example, 30% versus a target prevalence of 20% is a difference of +10
+percentage points.</li>
 </ul>
-<p>Percentages are rounded to whole numbers for readability. A displayed
-0% can therefore represent a small nonzero prevalence. Hover text
-retains more precision, and the underlying values are unchanged.</p>
-<p>The checkboxes above the figure add <strong>Age</strong> and
+<p>Use the checkboxes above the figure to add <strong>Age</strong> and
 <strong>Male %</strong>, or hide <strong>Patient clusters</strong>.
-Where available, error bars in these columns show 95% confidence
-intervals. The age axis includes the full intervals. Dotted reference
-lines mark the corresponding target-cohort mean age or male proportion.
-These summaries also remain available in the Demographics tab.
-Programmatic exports use the same options through <code>showAge</code>,
-<code>showMale</code> and <code>showClusterBreakdown</code>.</p>
-<p>A <code>[merged]</code> row label identifies two or more distinct
-recorded mapped source concept IDs within that domain and abstraction
-level. Hover retains the source mapping details. One-to-one mappings and
-repeated records for a single source do not receive the marker.</p>
-<p>An <code>NA</code> cluster cell means the cluster prevalence is
-unavailable. It is left uncoloured. This differs from a measured zero,
-shown as 0%. A later occurrence never inherits its parent concept’s
-prevalence, frequency or timing when its own summary is missing. Timing
-follows the selected occurrence and recorded time origin. Frequency is
-the median number of distinct finite retained event times among
-concept-positive patients with known timing, excluding non-holders. A
-selected numbered occurrence contributes one per holder. New summaries
-export median occurrence count only with at least five actual
-contributing patients (or a stricter configured minimum); older
-summaries without this detail display <code>NA</code>.</p>
-<p>A released cluster percentage can have an unavailable overall target
-reference, for example when summary disclosure rules withhold comparison
-statistics. That cell has a neutral grey background and a hover note
-explaining the unavailable reference. Its supported cluster percentage
-remains visible, but its difference from the overall target is
-unavailable. Each occurrence uses its own reference; an ordinal row does
-not borrow the main row’s prevalence to obtain a colour.</p>
-<p>The PNG download keeps the displayed timing view, columns, concept
-selection, ordering and labels. In
-<code><a href="../reference/createViewerCompositePlot.html">createViewerCompositePlot()</a></code>, use
-<code>timing = "first"</code> for first-occurrence timing or the default
-<code>timing = "all"</code>. Older summary archives lack
-first-occurrence summaries. The viewer explains this rather than
-displaying all-occurrence timing under the first-occurrence label.
-Recreate the summary to make both views available.</p>
+Where available, the age and male-percentage columns show 95% confidence
+intervals. Dotted lines mark the overall target values.</p>
+<p>Hover over points or cells for more precise percentages, counts and
+timing. Printed percentages are rounded: 0% can represent a small
+nonzero value. Unavailable values show <code>NA</code>. A grey cell can
+also mean that its cluster percentage is available but the overall
+reference needed for colour is not. Missing ordinal values are not
+copied from the parent concept.</p>
+<p>A <code>[merged]</code> label identifies a concept with at least two
+recorded mapped source concepts. Hover to inspect those sources.</p>
 </div>
 <div class="section level2">
 <h2 id="how-to-use-it">How to use it<a class="anchor" aria-label="anchor" href="#how-to-use-it"></a>
 </h2>
 <ol style="list-style-type: decimal">
-<li>Click <strong>Apply Filters</strong> to apply sidebar criteria
-globally and inspect which concepts remain active.</li>
-<li>Use <strong>Cluster view (Dashboard / Trajectories)</strong> above
-the tabs (<code>All</code>, <code>Cluster 1</code>,
-<code>Cluster 2</code>, …) to compare within-cluster behavior. This
-control persists across tab changes; a new study, comparison or
-occurrence resets the cluster context.</li>
-<li>Use table filters and the <strong>Show</strong> column for manual
-inclusion/exclusion. <strong>Select all filtered rows</strong> and
-<strong>Deselect all filtered rows</strong> change checks for every
-matching row, including other pages, preserving nonmatching checks.</li>
-<li>Click <strong>Apply Table Selection</strong> to commit exactly the
-checked rows without reapplying sidebar criteria, Top N or
-cluster-prevalence limits. Alternatively, <strong>Apply Filters to
-Selection</strong> intersects checked rows with the sidebar criteria; it
-cannot add an unchecked row.</li>
-<li>Choose <strong>Occurrences</strong> in the sidebar and optional
-columns above the plot. Enable ordinal rows in the all-occurrences view
-to compare successive records.</li>
-<li>Download the displayed figure as PNG.</li>
+<li>Choose <strong>Comparison</strong> and <strong>Occurrences</strong>
+in the sidebar. Occurrence 1 means the earliest retained event per
+patient and concept within the extracted study window, rather than
+first-ever history.</li>
+<li>Set sidebar criteria and click <strong>Apply Filters</strong>.</li>
+<li>Choose <strong>All</strong> or one cluster using <strong>Cluster
+view (Dashboard / Trajectories)</strong>.</li>
+<li>Refine the table’s <strong>Show</strong> checkboxes, then click
+<strong>Apply Table Selection</strong>.</li>
+<li>Choose the optional plot columns and download the displayed figure
+as PNG.</li>
 </ol>
-<p>Checkbox edits alone do not update the composite until applied; grid
-text filters alone do not change Show checks. For two checked rows where
-one fails a raised sidebar threshold, <strong>Apply Table
-Selection</strong> keeps both; <strong>Apply Filters to
-Selection</strong> keeps only the passing row. <strong>Apply
-Filters</strong> can add other qualifying rows globally. The count
-beneath the composite reports actual <strong>plotted concept
-rows</strong>, including displayed ordinal rows, and is zero for an
-empty plot.</p>
-<p>The heading, controls and legend use their natural height. The plot
-resizes when the Dashboard returns or the sidebar changes width, and
-shrinks when fewer rows are plotted. These changes do not alter PNG
-dimensions or the enabled-column width policy.</p>
-<p>Ordinal rows appear immediately below their parent concept in numeric
-order (<code>1st</code>, <code>2nd</code>, …, <code>10th</code>), even
-when several concepts share the same median event time. Each family
-keeps its own domain and abstraction level. Repeated ordinal labels
-refer to separate rows, with timing and the other plot columns aligned
-to that family’s values. Ordinal subrows are displayed with their
-selected parent; selecting a parent does not automatically check its
-subrows.</p>
-<p><strong>Top N Concepts by SD</strong> ranks the standard deviation of
-prevalence across clusters, rather than event timing. Set N and click
-<strong>Apply Filters</strong>. Each domain/abstraction/occurrence row
-is ranked separately, using only its matching stored cluster
-prevalences. The plot and table keep at most N main rows; ordinal
-subrows are excluded while this filter is active.</p>
-<p>Ranking uses unrounded values, so identical whole percentages can
-conceal a small genuine difference. Positive scores rank first; zero-SD
-rows can fill remaining places when fewer than N rows vary. Unknown
-scores are omitted, requiring known finite estimates in every cluster of
-the chosen scope and at least two clusters. Identical duplicate rows do
-not add weight; conflicting estimates are unavailable. If fewer than two
-valid clusters are selected for the divergence scope, all available
-clusters are used. Missing clustering data produces an explicit
-unavailable state instead of leaving the filter unapplied.</p>
-<p>Changing N or the cluster scope reranks all eligible rows, including
-rows hidden by the previous Top N selection. Setting N to zero restores
-the pre-ranking selection while retaining manual checkbox changes. Other
-sidebar filters still restrict which rows are eligible.</p>
+<p>Table text filters narrow the table, but do not change Show checks by
+themselves. <strong>Select all filtered rows</strong> and
+<strong>Deselect all filtered rows</strong> update every matching row,
+including other pages. Apply the selection to update the plot.</p>
+<p>The three apply actions have different purposes:</p>
+<table class="table">
+<colgroup>
+<col width="50%">
+<col width="50%">
+</colgroup>
+<thead><tr class="header">
+<th>Action</th>
+<th>Result</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td><strong>Apply Filters</strong></td>
+<td>Select all concepts that meet the sidebar criteria.</td>
+</tr>
+<tr class="even">
+<td><strong>Apply Table Selection</strong></td>
+<td>Plot exactly the checked rows, without reapplying sidebar filters or
+Top N.</td>
+</tr>
+<tr class="odd">
+<td><strong>Apply Filters to Selection</strong></td>
+<td>Keep only checked rows that also meet the sidebar criteria.</td>
+</tr>
+</tbody>
+</table>
+<p>For example, if you check two concepts and one fails a raised
+threshold, <strong>Apply Table Selection</strong> keeps both;
+<strong>Apply Filters to Selection</strong> keeps only the passing one.
+The count beneath the plot reports the concept rows actually shown.</p>
+<div class="section level3">
+<h3 id="show-successive-occurrences">Show successive occurrences<a class="anchor" aria-label="anchor" href="#show-successive-occurrences"></a>
+</h3>
+<p>In the All-occurrences view, enable <strong>Show ordinal data rows
+for active main concepts</strong> to place <code>1st</code>,
+<code>2nd</code>, and later rows below each parent concept. Rows stay
+with their own concept, domain and abstraction level. This display
+option differs from selecting a numbered occurrence for the whole
+analysis.</p>
+<p>See the <a href="../reference/figures/a03_dashboard_composite_ordinal.png">ordinal-row
+example</a> and <a href="../reference/figures/a03_dashboard_composite_cluster1.png">single-cluster
+example</a>.</p>
+</div>
+<div class="section level3">
+<h3 id="find-concepts-that-differ-between-clusters">Find concepts that differ between clusters<a class="anchor" aria-label="anchor" href="#find-concepts-that-differ-between-clusters"></a>
+</h3>
+<p><strong>Top N Concepts by SD</strong> keeps the N main concepts with
+the greatest variation in prevalence across the selected cluster scope.
+Set N and click <strong>Apply Filters</strong>; set zero to turn it off.
+Ordinal subrows are excluded while Top N is active.</p>
+<p>Ranking uses unrounded values, so similar printed percentages may
+still have a small difference. Zero-SD concepts fill remaining places if
+fewer than N concepts vary. Missing scores are omitted. At least two
+clusters with known estimates are needed; a scope with fewer than two
+falls back to all available clusters. Other sidebar filters still
+restrict the eligible concepts.</p>
+</div>
 </div>
 <div class="section level2">
 <h2 id="time-origin">Time origin<a class="anchor" aria-label="anchor" href="#time-origin"></a>
 </h2>
-<p>Read the time axis relative to its labelled day 0. For example, an
-event one day before diagnosis is day -1 if diagnosis is day 0, but day
-89 if day 0 is the start of a 90-day pre-diagnosis window. Use the
-plot’s <code>Day 0 = ...</code> label when present. An older study
-without a recorded origin requires its extraction settings; this guide
-cannot establish the origin.</p>
+<p>Read times relative to the axis’s day-zero label. If diagnosis is day
+zero, an event the day before is day -1. If your study begins 90 days
+before diagnosis, that same event is day 89. An older study without a
+recorded origin needs its extraction settings to establish what day zero
+means.</p>
+<p>Use <a href="../reference/setTimeOrigin.html"><code>setTimeOrigin()</code></a>
+to apply a fixed offset to a patient study, and regenerate its summaries
+afterward.</p>
 </div>
 <div class="section level2">
 <h2 id="interpretation-guidance">Interpretation guidance<a class="anchor" aria-label="anchor" href="#interpretation-guidance"></a>
 </h2>
-<ul>
-<li>High prevalence difference ratio with solid target prevalence often
-indicates robust cohort contrast.</li>
-<li>Cluster-specific prevalence columns help distinguish global signals
-from cluster-local signals.</li>
-<li>Compare all-occurrence and first-occurrence timing when repeated
-documentation may affect the apparent timing of a concept.</li>
-<li>Add age and male-proportion columns when demographic differences
-matter to interpretation.</li>
-</ul>
+<p>A high enrichment ratio is easier to assess alongside target
+prevalence and patient support. Cluster columns help distinguish a
+pattern common to the whole target from one concentrated in a subgroup.
+Compare occurrence views when repeated documentation may affect the
+timing pattern.</p>
+<p>R exports use the same plotting options through <a href="../reference/createViewerCompositePlot.html"><code>createViewerCompositePlot()</code></a>.
+<code>occurrence = 1</code> selects a complete first-occurrence
+analysis. By contrast, <code>timing = "first"</code> changes only the
+timing display of an All view and hides its ordinal rows and
+all-occurrence cluster timing overlays; it does not rerun tests. Older
+summaries need re-exporting if the required view is absent.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

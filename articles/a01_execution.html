@@ -83,234 +83,131 @@
 
     
     
-<p>The modular workflow and new selection arguments below require
-CohortContrast 1.1.0 or later. Run
-<code>packageVersion("CohortContrast")</code> and follow the <a href="a00_introduction.html#installation">installation guidance</a> if
-needed.</p>
+<p>This guide uses CohortContrast 1.1.0 or later. Follow <a href="a00_introduction.html">Setup</a> to create the database connection
+and cohort table, or try the bundled results below without a
+database.</p>
 <div class="section level2">
 <h2 id="try-a-workflow-without-a-database">Try a workflow without a database<a class="anchor" aria-label="anchor" href="#try-a-workflow-without-a-database"></a>
 </h2>
-<p>The installed demonstration uses <code>lc500</code> to exercise named
-comparisons, occurrence views, shared mapping, logged concept removal
-and save/load. Its default path needs only R:</p>
+<p>Load the bundled lung cancer study and inspect its concept
+statistics:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/source.html" class="external-link">source</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"release_candidate_demo.R"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-<p>It creates a fresh temporary output folder. Python summaries and HTML
-are optional: set <code>CC_DEMO_PYTHON=true</code> and
-<code>CC_DEMO_PYTHON_PATH</code> to an existing environment before
-running it. The script does not install dependencies, create an
-environment or open a browser.</p>
-<div class="section level3">
-<h3 id="include-html-and-aggregate-exports">Include HTML and aggregate exports<a class="anchor" aria-label="anchor" href="#include-html-and-aggregate-exports"></a>
-</h3>
-<p>The bundled quick start loads <code>lc500</code>, prints a compact
-result summary, inspects concept statistics, maps two existing concepts,
-exports an HTML plot, saves the mapped study, precomputes aggregate
-results and reads them back into R. Each run uses a fresh folder under
-<code><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempdir()</a></code> and does not open a browser.</p>
-<p>Configure Python for the HTML and summary steps, check its
-dependencies, then run the installed quick-start script:</p>
-<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/configurePython.html">configurePython</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/checkPythonDeps.html">checkPythonDeps</a></span><span class="op">(</span><span class="op">)</span></span>
-<span><span class="co"># If the check reports missing or incompatible dependencies:</span></span>
-<span><span class="co"># installPythonDeps()</span></span>
-<span><span class="kw"><a href="https://rdrr.io/r/base/source.html" class="external-link">source</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"quick_start.R"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-<p>The script’s Python and summary steps are not executed while building
-this vignette. The <a href="../index.html#usage">package home page</a>
-also shows the complete code.</p>
-</div>
+<span><span class="va">exampleDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
+<span><span class="va">exampleStudy</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span><span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="va">exampleDir</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">exampleStudy</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="fu"><a href="../reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">exampleStudy</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>To explore these saved results in the Viewer, use
+<code>exampleDir</code> as <code>dataDir</code> in the launch example
+below.</p>
 </div>
 <div class="section level2">
 <h2 id="extract-once-and-add-named-comparisons">Extract once and add named comparisons<a class="anchor" aria-label="anchor" href="#extract-once-and-add-named-comparisons"></a>
 </h2>
-<p>Use the <code>cdm</code> connection and <code>targetTable</code>
-prepared in <a href="a00_introduction.html">Setup</a>. Build comparator
-cohort tables, then retain one shared target extraction:</p>
-<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">selfTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span><span class="op">)</span></span>
+<p>Prepare the target once, then add a separate analysis for each
+control cohort. Here, <strong>self</strong> compares the target patients
+with their own observed time outside the target window.
+<strong>matched</strong> compares them with age- and sex-matched
+controls.</p>
+<p><a id="executing-a-database-backed-study"></a></p>
+<p>This continues the PostgreSQL example in <a href="a00_introduction.html">Setup</a>. <code>cdm</code>,
+<code>db</code> and <code>cdmResultsSchema</code> come from that
+connection. Cohort <code>208</code> must already exist in the results
+schema’s <code>cohort</code> table; replace it with your own cohort ID
+when needed.</p>
+<div class="sourceCode" id="cb2"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="kw"><a href="https://rdrr.io/r/base/library.html" class="external-link">library</a></span><span class="op">(</span><span class="va"><a href="https://healthinformaticsut.github.io/CohortContrast/">CohortContrast</a></span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">targetTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/cohortFromCohortTable.html">cohortFromCohortTable</a></span><span class="op">(</span></span>
+<span>  cdm <span class="op">=</span> <span class="va">cdm</span>, db <span class="op">=</span> <span class="va">db</span>,</span>
+<span>  tableName <span class="op">=</span> <span class="st">"cohort"</span>, schemaName <span class="op">=</span> <span class="va">cdmResultsSchema</span>, cohortId <span class="op">=</span> <span class="fl">208</span></span>
+<span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/prepareTarget.html">prepareTarget</a></span><span class="op">(</span></span>
+<span>  <span class="va">cdm</span>, <span class="va">targetTable</span>,</span>
+<span>  domainsIncluded <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Drug"</span>, <span class="st">"Condition"</span><span class="op">)</span>,</span>
+<span>  studyName <span class="op">=</span> <span class="st">"my_study"</span></span>
+<span><span class="op">)</span></span>
+<span></span>
+<span><span class="va">selfTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/createControlCohortInverse.html">createControlCohortInverse</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span><span class="op">)</span></span>
 <span><span class="va">matchedTable</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/createControlCohortMatching.html">createControlCohortMatching</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, ratio <span class="op">=</span> <span class="fl">3</span><span class="op">)</span></span>
 <span></span>
-<span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/prepareTarget.html">prepareTarget</a></span><span class="op">(</span><span class="va">cdm</span>, <span class="va">targetTable</span>, domainsIncluded <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"Drug"</span>, <span class="st">"Condition"</span><span class="op">)</span><span class="op">)</span></span>
 <span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"self"</span>, controlTable <span class="op">=</span> <span class="va">selfTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
 <span><span class="va">study</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/addComparison.html">addComparison</a></span><span class="op">(</span><span class="va">study</span>, <span class="st">"matched"</span>, controlTable <span class="op">=</span> <span class="va">matchedTable</span>, cdm <span class="op">=</span> <span class="va">cdm</span><span class="op">)</span></span>
-<span><span class="fu"><a href="../reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"self"</span>, <span class="st">"matched"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
-<p>Each comparison has its own populations, settings and statistics. The
-names are labels: they do not enable paired or matched-set tests.
-Continue with <a href="a15_iterative_comparisons.html">Iterative
-Comparisons and Concept Decisions</a> for scoped mappings, global
-exclusions, occurrence selection and save/load.</p>
+<span><span class="va">features</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">study</span>, comparison <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"self"</span>, <span class="st">"matched"</span><span class="op">)</span><span class="op">)</span></span>
+<span><span class="fu"><a href="https://rdrr.io/r/utils/head.html" class="external-link">head</a></span><span class="op">(</span><span class="va">features</span><span class="op">)</span></span></code></pre></div>
+<p>Each comparison retains its own populations and statistics. The names
+are labels: they do not enable paired or matched-set tests. The
+package’s existing independent-cohort tests are used for both
+comparisons.</p>
 </div>
 <div class="section level2">
-<h2 id="executing-a-database-backed-study">Executing a database-backed study<a class="anchor" aria-label="anchor" href="#executing-a-database-backed-study"></a>
+<h2 id="save-and-open-the-results">Save and open the results<a class="anchor" aria-label="anchor" href="#save-and-open-the-results"></a>
 </h2>
-<p><code><a href="../reference/CohortContrast.html">CohortContrast()</a></code> also runs a complete single-comparator
-analysis. Prepare the connection, <code>targetTable</code> and
-<code>controlTable</code> as described in <a href="a00_introduction.html">Setup</a>, then use the call below.</p>
-<p>The chunk below shows what a saved study looks like after execution
-by loading the bundled <code>lc500</code> example results:</p>
+<p>Save the complete study, including both comparisons, to a folder
+under <code>results</code>:</p>
+<div class="sourceCode" id="cb3"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">resultsDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"results"</span><span class="op">)</span></span>
+<span><span class="va">studyPath</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span><span class="va">study</span>, <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">resultsDir</span>, <span class="st">"my_study"</span><span class="op">)</span><span class="op">)</span></span></code></pre></div>
+<p>An existing study folder is protected by default. Choose a new folder
+name, or use <code>overwrite = TRUE</code> deliberately when replacing
+it.</p>
+<p>With Python configured as described in <a href="a00_introduction.html">Setup</a>, launch the Viewer and open the
+URL printed in the R console:</p>
 <div class="sourceCode" id="cb4"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="kw">if</span> <span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/ns-load.html" class="external-link">requireNamespace</a></span><span class="op">(</span><span class="st">"nanoparquet"</span>, quietly <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span><span class="op">)</span> <span class="op">{</span></span>
-<span>  <span class="va">studyDir</span> <span class="op">&lt;-</span> <span class="fu"><a href="https://rdrr.io/r/base/system.file.html" class="external-link">system.file</a></span><span class="op">(</span><span class="st">"example"</span>, <span class="st">"st"</span>, package <span class="op">=</span> <span class="st">"CohortContrast"</span><span class="op">)</span></span>
-<span>  <span class="va">study</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span><span class="st">"lc500"</span>, pathToResults <span class="op">=</span> <span class="va">studyDir</span><span class="op">)</span></span>
-<span></span>
-<span>  <span class="fu"><a href="https://rdrr.io/r/base/print.html" class="external-link">print</a></span><span class="op">(</span><span class="va">study</span><span class="op">)</span></span>
-<span><span class="op">}</span></span>
-<span><span class="co">#&gt; CohortContrast result: lc500</span></span>
-<span><span class="co">#&gt;   Patients: 500 target, 500 control</span></span>
-<span><span class="co">#&gt;   Concepts: 16 available, 16 selected</span></span>
-<span><span class="co">#&gt;   Domains: condition_occurrence, death, measurement, observation, procedure_occurrence, visit_detail</span></span>
-<span><span class="co">#&gt;   Mapping rows: 0</span></span>
-<span><span class="co">#&gt;   Comparisons: default</span></span>
-<span><span class="co">#&gt;   Active comparison: default</span></span></code></pre></div>
-<p>This is the same type of output object you can reload from your own
-saved study directory after running <code><a href="../reference/CohortContrast.html">CohortContrast()</a></code>.</p>
-<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span></span>
-<span><span class="co">################################################################################</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co"># Execute</span></span>
-<span><span class="co">#</span></span>
-<span><span class="co">################################################################################</span></span>
-<span></span>
-<span><span class="va">data</span> <span class="op">=</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/CohortContrast.html">CohortContrast</a></span><span class="op">(</span></span>
-<span>  <span class="va">cdm</span>,</span>
-<span>  targetTable <span class="op">=</span> <span class="va">targetTable</span>,</span>
-<span>  controlTable <span class="op">=</span> <span class="va">controlTable</span>,</span>
-<span>  pathToResults <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"studies"</span><span class="op">)</span>,</span>
-<span>  domainsIncluded <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span></span>
-<span>    <span class="st">"Drug"</span>,</span>
-<span>    <span class="st">"Condition"</span>,</span>
-<span>    <span class="st">"Measurement"</span>,</span>
-<span>    <span class="st">"Observation"</span>,</span>
-<span>    <span class="st">"Procedure"</span>,</span>
-<span>    <span class="st">"Visit"</span>,</span>
-<span>    <span class="st">"Visit detail"</span>,</span>
-<span>    <span class="st">"Death"</span></span>
-<span>  <span class="op">)</span>,</span>
-<span>  minEnrichmentRatio <span class="op">=</span> <span class="fl">2.5</span>,</span>
-<span>  maxConcepts <span class="op">=</span> <span class="cn">FALSE</span>, <span class="co"># Disable the concept-count limit</span></span>
-<span>  minTargetPrevalence <span class="op">=</span> <span class="fl">0.01</span>, <span class="co"># 1%; used by optional correlation combining</span></span>
-<span>  complementaryMappingTable <span class="op">=</span> <span class="cn">NULL</span>, <span class="co"># Optional manual concept mapping table</span></span>
-<span>  getSourceData <span class="op">=</span> <span class="cn">FALSE</span>, <span class="co"># If true will generate summaries with source data as well</span></span>
-<span>  runChi2YTests <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  runLogitTests <span class="op">=</span> <span class="cn">FALSE</span>,</span>
-<span>  createOutputFiles <span class="op">=</span> <span class="cn">TRUE</span>,</span>
-<span>  studyName <span class="op">=</span> <span class="st">"LungCancer_1Y"</span><span class="op">)</span></span></code></pre></div>
+<code class="sourceCode R"><span><span class="fu"><a href="../reference/runCohortContrastViewer.html">runCohortContrastViewer</a></span><span class="op">(</span>dataDir <span class="op">=</span> <span class="va">resultsDir</span>, openBrowser <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div>
+<p>Select <strong>my_study</strong>, then choose <strong>self</strong>
+or <strong>matched</strong> in the Comparison selector. <a href="a02_interface.html">The GUI guide</a> explains the table, plots
+and filters. Mappings made in the Viewer stay in memory until you click
+<strong>Save Study State Copy</strong>. Stop the Viewer with
+<code><a href="../reference/stopCohortContrastViewer.html">stopCohortContrastViewer()</a></code>.</p>
 </div>
 <div class="section level2">
 <h2 id="the-parameters">The parameters<a class="anchor" aria-label="anchor" href="#the-parameters"></a>
 </h2>
-<p>There are multiple parameters we can tweak for different
-outcomes:</p>
-<div class="section level3">
-<h3 id="inputs-and-output-location">Inputs and output location:<a class="anchor" aria-label="anchor" href="#inputs-and-output-location"></a>
-</h3>
-<p><code>cdm</code> Connection to the database</p>
-<p><code>targetTable</code> Table for target cohort</p>
-<p><code>controlTable</code> Table for control cohort</p>
-<p><code>pathToResults</code> Path to the results folder, can be
-project’s working directory</p>
-<p><code>domainsIncluded</code> list of CDM domains to include, choose
-from Drug, Condition, Measurement, Observation, Procedure, Visit, Visit
-detail, Death</p>
-<p><code>studyName</code> Optional name of the output study directory.
-The default <code>NULL</code> generates a name automatically.</p>
-</div>
-<div class="section level3">
-<h3 id="customization">Customization:<a class="anchor" aria-label="anchor" href="#customization"></a>
-</h3>
-<p><code>runChi2YTests</code> boolean for running CHI2Y tests
-(chi-squared tests for two proportions with Yates continuity
-correction)</p>
-<p><code>runLogitTests</code> boolean for logit-tests on the prevalence,
-builds a model for predicting whether the patient is in target or
-control</p>
-<p><code>getAllAbstractions</code> boolean for creating abstractions’
-levels for the imported data, this is useful when using GUI and
-exploring data</p>
-<p><code>maximumAbstractionLevel</code> Maximum level of abstraction
-allowed, if <code>getAllAbstractions</code> is TRUE, for hierarchy the
-concept_hierarchy table is used</p>
-<p><code>getSourceData</code> boolean for fetching source data, the data
-abstraction level which is used to map to OMOP CDM</p>
-<p><code>minEnrichmentRatio</code> Target/control prevalence-ratio
-threshold, default <code>10</code>. Selection uses a strict
-<code>&gt;</code> comparison: <code>2</code> selects ratios greater than
-two, excluding a ratio of exactly two. This cutoff applies when
-<code>maxConcepts = FALSE</code>.</p>
-<p><code>maxConcepts</code> Positive concept-count limit or
-<code>FALSE</code> (default, no count limit). A count caps concepts per
-abstraction level before testing and ranks selected concepts by
-enrichment afterward. For selection, this replaces the
-<code>minEnrichmentRatio</code> cutoff; the test settings still
-apply.</p>
-<p><code>minTargetPrevalence</code> Target prevalence threshold used by
-the optional correlation-combining step, default <code>0.005</code>
-(0.5%). Values are fractions: <code>0.01</code> means 1%. This parameter
-does not filter the initial statistical screen.</p>
-<p><code>complementaryMappingTable</code> Optional mapping table with
-<code>CONCEPT_ID</code>, <code>NEW_CONCEPT_ID</code> and
-<code>NEW_CONCEPT_NAME</code>. The same format is accepted by
-<code><a href="../reference/applyConceptMapping.html">applyConceptMapping()</a></code>. Source names are read from the data,
-<code>ABSTRACTION_LEVEL</code> defaults to -1 and <code>TYPE</code> to
-<code>"custom"</code>. Use <code>NULL</code> for no mapping.</p>
-<p><code>numCores</code> Number of cores to allocate to parallel
-processing. The default uses 20% of detected cores, with a minimum of
-one.</p>
-<p><code>createOutputFiles</code> Boolean for creating output files, the
-default value is TRUE.</p>
-<p><code>overwrite</code> Defaults to <code>FALSE</code>. Set
-<code>TRUE</code> explicitly to replace an existing study folder with
-the same name.</p>
-<p><code>runRemoveTemporalBias</code> boolean for optional temporal-bias
-reduction step after main workflow</p>
-<p><code>runAutomaticHierarchyCombineConcepts</code> boolean for
-optional hierarchy-based post-processing</p>
-<p><code>runAutomaticCorrelationCombineConcepts</code> boolean for
-optional correlation-based post-processing</p>
-</div>
-<div class="section level3">
-<h3 id="notes">Notes:<a class="anchor" aria-label="anchor" href="#notes"></a>
-</h3>
-<p>The GUI has separate sliders for enrichment ratio and target
-prevalence.</p>
-<p>The effect of <code>runChi2YTests</code> and
-<code>runLogitTests</code> can be toggled as a filter.</p>
-<p>With <code>createOutputFiles = TRUE</code>, the function writes a
-study directory named by <code>studyName</code>, in this case
-<code>LungCancer_1Y</code>, inside <code>pathToResults</code>. The study
-directory contains parquet files (for example
-<code>data_patients.parquet</code>) and a metadata file
-<code>metadata.json</code>.</p>
-</div>
+<p>Use <code>domainsIncluded</code> to choose which clinical domains to
+extract. The example uses Drug and Condition; the default includes all
+supported domains. See the function reference for the available
+settings:</p>
+<ul>
+<li>
+<a href="../reference/prepareTarget.html"><code>prepareTarget()</code></a>:
+extraction and abstraction levels.</li>
+<li>
+<a href="../reference/addComparison.html"><code>addComparison()</code></a>:
+comparator populations and test settings.</li>
+<li>
+<a href="../reference/getDataFeatures.html"><code>getDataFeatures()</code></a>:
+comparison and occurrence views.</li>
+<li>
+<a href="../reference/CohortContrast.html"><code>CohortContrast()</code></a>:
+the complete single-comparator workflow.</li>
+</ul>
+<p>For mapping, concept removal and occurrence selection, continue with
+<a href="a15_iterative_comparisons.html">Iterative Comparisons and
+Concept Decisions</a>.</p>
 </div>
 <div class="section level2">
 <h2 id="reloading-a-saved-study">Reloading a saved study<a class="anchor" aria-label="anchor" href="#reloading-a-saved-study"></a>
 </h2>
+<div class="sourceCode" id="cb5"><pre class="downlit sourceCode r">
+<code class="sourceCode R"><span><span class="va">reloaded</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span><span class="st">"my_study"</span>, pathToResults <span class="op">=</span> <span class="va">resultsDir</span><span class="op">)</span></span>
+<span><span class="fu"><a href="../reference/getDataFeatures.html">getDataFeatures</a></span><span class="op">(</span><span class="va">reloaded</span>, comparison <span class="op">=</span> <span class="st">"matched"</span><span class="op">)</span></span></code></pre></div>
+<div class="section level3">
+<h3 id="include-html-and-aggregate-exports">Include HTML and aggregate exports<a class="anchor" aria-label="anchor" href="#include-html-and-aggregate-exports"></a>
+</h3>
+<p>To share aggregate results, precompute a separate summary folder:</p>
 <div class="sourceCode" id="cb6"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">reloaded</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/loadCohortContrastStudy.html">loadCohortContrastStudy</a></span><span class="op">(</span></span>
-<span>  studyName <span class="op">=</span> <span class="st">"LungCancer_1Y"</span>,</span>
-<span>  pathToResults <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="fu"><a href="https://rdrr.io/r/base/getwd.html" class="external-link">getwd</a></span><span class="op">(</span><span class="op">)</span>, <span class="st">"studies"</span><span class="op">)</span></span>
-<span><span class="op">)</span></span></code></pre></div>
-<p>To save a result after mapping or other changes, use the full
-destination folder path. An existing folder requires
-<code>overwrite = TRUE</code>:</p>
-<div class="sourceCode" id="cb7"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">savedPath</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/saveCohortContrastStudy.html">saveCohortContrastStudy</a></span><span class="op">(</span></span>
-<span>  <span class="va">reloaded</span>, <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span><span class="st">"LungCancer_1Y_"</span>, tmpdir <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempdir</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span></span>
-<span><span class="op">)</span></span></code></pre></div>
-<p>Summary precomputation accepts either this saved folder or the result
-object. An object requires an explicit summary destination:</p>
-<div class="sourceCode" id="cb8"><pre class="downlit sourceCode r">
-<code class="sourceCode R"><span><span class="va">summaryExport</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
-<span>  studyPath <span class="op">=</span> <span class="va">reloaded</span>,</span>
-<span>  outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempfile</a></span><span class="op">(</span><span class="st">"LungCancer_1Y_summary_"</span>, tmpdir <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/tempfile.html" class="external-link">tempdir</a></span><span class="op">(</span><span class="op">)</span><span class="op">)</span>,</span>
-<span>  clusterKValues <span class="op">=</span> <span class="fl">2</span></span>
+<code class="sourceCode R"><span><span class="va">export</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
+<span>  <span class="va">reloaded</span>,</span>
+<span>  outputPath <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/file.path.html" class="external-link">file.path</a></span><span class="op">(</span><span class="va">resultsDir</span>, <span class="st">"my_study_summary"</span><span class="op">)</span>,</span>
+<span>  minCellCount <span class="op">=</span> <span class="fl">5</span></span>
 <span><span class="op">)</span></span>
-<span><span class="va">summary</span> <span class="op">&lt;-</span> <span class="fu">CohortContrast</span><span class="fu">::</span><span class="fu"><a href="../reference/readSummary.html">readSummary</a></span><span class="op">(</span><span class="va">summaryExport</span><span class="op">$</span><span class="va">outputPath</span><span class="op">)</span></span></code></pre></div>
+<span><span class="va">summary</span> <span class="op">&lt;-</span> <span class="fu"><a href="../reference/readSummary.html">readSummary</a></span><span class="op">(</span><span class="va">export</span><span class="op">$</span><span class="va">outputPath</span><span class="op">)</span></span></code></pre></div>
+<p>This step needs Python. See <a href="a07_patient_vs_summary_mode.html">Patient vs Summary Mode</a> for
+the exported tables and disclosure rules, and <a href="../reference/createViewerCompositePlot.html"><code>createViewerCompositePlot()</code></a>
+for HTML and PNG exports.</p>
+</div>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>

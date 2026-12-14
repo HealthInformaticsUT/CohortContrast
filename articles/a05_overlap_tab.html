@@ -86,148 +86,126 @@
 <div class="section level2">
 <h2 id="reading-the-matrix">Reading the matrix<a class="anchor" aria-label="anchor" href="#reading-the-matrix"></a>
 </h2>
-<p>The <strong>Overlap</strong> tab compares the currently active
-concepts within the selected <strong>Group</strong>:
-<code>Overall</code> or one cluster. Counts refer to distinct target
-patients in that comparison and occurrence view, rather than event
-records. Switching to a numbered occurrence therefore changes the
-patients counted for each concept. The existing population definitions
-are retained: patient-mode <code>Overall</code> uses target patients
-represented in the retained records, and a cluster uses its assignment
-members. A precomputed summary uses its saved group population. This
-change does not redefine the population used for phi or diagonal
-prevalence.</p>
-<p>The matrix has three parts:</p>
+<p>The <strong>Overlap</strong> tab shows which selected concepts occur
+in the same patients. Choose <strong>Overall</strong> or one cluster in
+<strong>Group</strong>. Counts refer to distinct target patients in the
+current comparison and occurrence view, rather than event rows.</p>
+<div class="float">
+<img src="../reference/figures/a05_overlap_matrix.png" alt="Overlap matrix in CohortContrast 1.1.0"><div class="figcaption">Overlap matrix in CohortContrast 1.1.0</div>
+</div>
 <ul>
-<li>The <strong>upper triangle</strong> shows phi correlation, using the
-existing red-to-blue scale for negative to positive association.</li>
-<li>The <strong>lower triangle</strong> shows the overlap coefficient on
-a white-to-green scale.</li>
-<li>The <strong>diagonal</strong> prints prevalence in the selected
-group. Hover to see the patient count when that count is available and
-permitted for disclosure.</li>
+<li>
+<strong>Upper triangle</strong>: phi correlation, from negative
+(red) to positive (blue).</li>
+<li>
+<strong>Lower triangle</strong>: overlap coefficient, from white to
+green.</li>
+<li>
+<strong>Diagonal</strong>: concept prevalence in the selected group.
+Hover for the patient count when available.</li>
 </ul>
-<p>The overlap coefficient is the number of patients with both concepts
-divided by the smaller concept’s patient count:</p>
+<p>The overlap coefficient answers: <em>what fraction of the smaller
+concept’s patients also had the other concept?</em></p>
 <p><math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mrow><mi mathvariant="normal">overlap</mi><mo>⁡</mo></mrow><mo stretchy="false" form="prefix">(</mo><mi>A</mi><mo>,</mo><mi>B</mi><mo stretchy="false" form="postfix">)</mo><mo>=</mo><mfrac><mrow><mo stretchy="false" form="prefix">|</mo><mi>A</mi><mo>∩</mo><mi>B</mi><mo stretchy="false" form="prefix">|</mo></mrow><mrow><mrow><mi mathvariant="normal">min</mi><mo>⁡</mo></mrow><mo stretchy="false" form="prefix">(</mo><mo stretchy="false" form="prefix">|</mo><mi>A</mi><mo stretchy="false" form="prefix">|</mo><mo>,</mo><mo stretchy="false" form="prefix">|</mo><mi>B</mi><mo stretchy="false" form="prefix">|</mo><mo stretchy="false" form="postfix">)</mo></mrow></mfrac><mi>.</mi></mrow><annotation encoding="application/x-tex">
 \operatorname{overlap}(A,B)=\frac{|A\cap B|}{\min(|A|,|B|)}.
 </annotation></semantics></math></p>
-<p>For example, if A occurs in 10 patients and B in 50, with all 10 A
-patients also having B, the coefficient is <strong>1.00</strong>. The
-numerator and denominator are both 10. This means every patient with the
-less common concept also had the other concept; it does not mean the
-concepts were equally common. The Jaccard index for this example is 0.20
-and remains available in exported summary tables for existing
-consumers.</p>
+<p>For example, A occurs in 10 patients and B in 50. If all 10 patients
+with A also have B, overlap is <strong>1.00</strong>. That does not mean
+A and B are equally common. A known shared count of zero gives
+<strong>0.00</strong> when the denominator is positive; a missing,
+withheld or zero denominator gives <strong>NA</strong>.</p>
+<p>Patient-mode Overall uses target patients represented in the retained
+records; cluster views use their assignment members. Summary mode uses
+the saved group population. Keep this population in mind when reading
+phi and prevalence.</p>
 </div>
 <div class="section level2">
 <h2 id="pairwise-table-and-selection">Pairwise table and selection<a class="anchor" aria-label="anchor" href="#pairwise-table-and-selection"></a>
 </h2>
-<p>The table lists <strong>Correlation</strong>, <strong>Overlap
-coefficient</strong>, <strong>Co-occur (n)</strong> and <strong>Smaller
-concept (n)</strong>. Its initial order remains descending absolute phi
-correlation. Sorting or filtering the table does not change the
-estimates. Threshold-based cell fills have been removed from the table;
-the matrix retains its metric color scales.</p>
-<p>Click a matrix cell to outline the clicked row’s concept across both
-its row and its corresponding column. A second click selects another
-row’s concept. Selection follows the concept’s domain, abstraction level
-and occurrence identity when the order changes, rather than following
-its display label or row number. The outline clears when that concept
-leaves the view or the comparison changes. Hover remains available while
-the outline is visible.</p>
+<p>The table lists correlation, overlap coefficient, shared patient
+count and the smaller concept’s patient count. It initially sorts by
+absolute phi correlation. Sorting or filtering changes the display, not
+the estimates.</p>
+<div class="float">
+<img src="../reference/figures/a05_overlap_table.png" alt="Pairwise overlap table in CohortContrast 1.1.0"><div class="figcaption">Pairwise overlap table in CohortContrast
+1.1.0</div>
+</div>
+<p>Click a matrix cell to outline its row concept across the matrix. The
+selection follows that concept when the order changes, and clears if it
+leaves the view or the comparison changes. Hover remains available.</p>
 </div>
 <div class="section level2">
 <h2 id="export-coverage">Export coverage<a class="anchor" aria-label="anchor" href="#export-coverage"></a>
 </h2>
-<p>The clustering <code>conceptLimit</code> controls model fitting. The
-separate <code>overlapConceptLimit</code> controls how many clinical
-rows enter pairwise overlap precomputation. A row is identified by
-concept ID, domain, abstraction level and occurrence; shared IDs in
-different clinical scopes count separately. Changing overlap coverage
-does not change cluster assignments or the population used for phi.</p>
-<p>The default settings preserve the previous export behavior. Choose
-coverage with:</p>
-<ul>
-<li>
-<code>overlapConceptLimit = 500</code> (the default) caps pairwise
-computation at 500 rows, with main rows first. Use a larger positive
-whole-number limit, or <code>Inf</code> for no cap.</li>
-<li>
-<code>overlapOccurrences = NULL</code> (the default) keeps automatic
-occurrence-row selection.</li>
-<li>
-<code>overlapOccurrences = integer(0)</code> explicitly requests
-main rows only.</li>
-<li>
-<code>overlapOccurrences = c(1, 2, 3)</code> requests every
-available or saved row for those ranks, together with all retained main
-rows. Other ordinal ranks do not enter pairwise computation in the
-all-occurrences view.</li>
-</ul>
-<p>For example, regenerate summaries from an existing patient-level
-result into a new folder, with unlimited pairwise coverage for main rows
-and ranks 1 to 3:</p>
+<p>In patient mode, overlaps are calculated from the retained patient
+records. Summary mode can show only pairs calculated during export. To
+include more concepts or numbered occurrences, regenerate the summary
+from the patient study:</p>
 <div class="sourceCode" id="cb1"><pre class="downlit sourceCode r">
 <code class="sourceCode R"><span><span class="fu"><a href="../reference/precomputeSummary.html">precomputeSummary</a></span><span class="op">(</span></span>
-<span>  <span class="va">filteredStudy</span>,</span>
-<span>  outputPath <span class="op">=</span> <span class="st">"NEW_summary"</span>,</span>
+<span>  <span class="va">study</span>,</span>
+<span>  outputPath <span class="op">=</span> <span class="st">"results/my_study_summary"</span>,</span>
 <span>  minCellCount <span class="op">=</span> <span class="fl">5</span>,</span>
 <span>  overlapConceptLimit <span class="op">=</span> <span class="cn">Inf</span>,</span>
 <span>  overlapOccurrences <span class="op">=</span> <span class="fl">1</span><span class="op">:</span><span class="fl">3</span></span>
 <span><span class="op">)</span></span></code></pre></div>
-<p>This uses retained patient records; no database extraction is needed.
-It cannot recover records discarded before the patient study was saved.
-Pairwise work and output grow quadratically with the number of included
-rows, so unlimited coverage can take substantially more time and memory.
-The clustering <code>conceptLimit</code> remains independent.</p>
-<p>An explicit occurrence selection is a coverage request, not
-permission to silently trim it. If all main rows plus the requested
-available ordinal rows exceed a finite <code>overlapConceptLimit</code>,
-the export fails with guidance to increase the limit, use
-<code>Inf</code>, or request fewer ranks. Existing output is preserved
-on this failure. The default automatic selection can still produce
-bounded coverage, which the Viewer identifies.</p>
-<p>In a globally selected numbered-occurrence view, pairwise overlap
-contains only that selected rank. It does not mix in other requested
-ranks: a rank-5 view continues to compare rank-5 rows even when
-<code>overlapOccurrences = 1:3</code>. The settings carry through every
-named comparison and saved occurrence sidecar.</p>
-<p>Diagonal records are retained for every row, including rows outside
-the pairwise selection. Coverage metadata distinguishes a requested
-subset from budget truncation. An intentionally excluded ordinal rank is
-not a privacy suppression; unchanged support and disclosure rules still
-apply to every computed count and statistic.</p>
-<p>A concept outside an older export’s clustering input can have no
-saved overlap records even when its support is well above
-<code>minCellCount</code>. This is missing precomputation, not privacy
-suppression. The Viewer labels it <strong>Not computed in saved
-summary</strong>. Re-export from the patient-level study to recover
-missing records, choosing the overlap limit and ranks needed. Increasing
-the limit changes coverage, not privacy: joint counts are never inferred
-from marginals or Jaccard, and rounded-up counts never establish actual
-support.</p>
+<p>The two overlap options are separate from the clustering
+<code>conceptLimit</code>:</p>
+<table class="table">
+<colgroup>
+<col width="50%">
+<col width="50%">
+</colgroup>
+<thead><tr class="header">
+<th>Option</th>
+<th>Meaning</th>
+</tr></thead>
+<tbody>
+<tr class="odd">
+<td><code>overlapConceptLimit = 500</code></td>
+<td>Default maximum number of rows for overlap calculations. Use a
+larger positive integer or <code>Inf</code> for no cap.</td>
+</tr>
+<tr class="even">
+<td><code>overlapOccurrences = NULL</code></td>
+<td>Default automatic choice of occurrence rows.</td>
+</tr>
+<tr class="odd">
+<td><code>overlapOccurrences = integer(0)</code></td>
+<td>Include main rows only.</td>
+</tr>
+<tr class="even">
+<td><code>overlapOccurrences = 1:3</code></td>
+<td>Include all retained main rows and available rows for occurrences 1,
+2 and 3.</td>
+</tr>
+</tbody>
+</table>
+<p>Rows with the same concept ID but different domains, levels or
+occurrences count separately. If an explicit request exceeds a finite
+limit, export stops and preserves the existing output. Increase the
+limit or request fewer ranks. More rows mean substantially more pairwise
+work and memory.</p>
+<p>A saved numbered-occurrence view compares only that rank. For
+example, its rank-5 view stays rank 5 even when the All view requests
+ranks 1 to 3. These settings apply to every named comparison.</p>
 </div>
 <div class="section level2">
 <h2 id="missing-and-suppressed-values">Missing and suppressed values<a class="anchor" aria-label="anchor" href="#missing-and-suppressed-values"></a>
 </h2>
-<p>A known zero shared count with a positive smaller-concept count gives
-an overlap coefficient of <strong>0.00</strong>. A zero denominator,
-missing count or withheld statistic is <strong>NA</strong>, rather than
-zero.</p>
-<p>New precomputed summaries record the coefficient and permitted actual
-counts, while retaining the existing Jaccard fields. For older
-summaries, the viewer can derive the coefficient only when the required
-counts are available and known to be exact under the recorded
-suppression policy. A legacy count at a configured rounding floor cannot
-establish actual support. The viewer does not reconstruct withheld
-counts from Jaccard, union counts or prevalence. Re-export from the
-patient-level result when the saved summary lacks the required permitted
-counts.</p>
-<p>Compare <code>Overall</code> with individual clusters to inspect
-treatment or diagnosis bundles. Overlap describes co-occurrence in the
-retained study data; it does not establish causation or automatically
-justify merging concepts.</p>
+<p><strong>Not computed in saved summary</strong> means the export lacks
+that pair. It is not a privacy-suppression label. Re-exporting with
+broader coverage can provide it; a summary cannot reconstruct the
+missing patient overlap from prevalence alone.</p>
+<p>Other values may be withheld under the export’s disclosure settings.
+Increasing the overlap limit changes coverage, not privacy. The Viewer
+does not infer withheld counts from Jaccard, unions or rounded counts.
+Older summaries may need re-exporting to supply the overlap coefficient
+and permitted exact counts.</p>
+<p>Overlap describes co-occurrence in the retained study data. It does
+not establish causation or automatically justify merging concepts. See
+<a href="../reference/precomputeSummary.html"><code>precomputeSummary()</code></a>
+for the full export options and disclosure rules.</p>
 </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
     </nav></aside>
