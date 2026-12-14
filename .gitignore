@@ -20,6 +20,7 @@ README.Rmd
 /cache/
 
 # Build and check artifacts
+/cran-comments.md
 /release-candidate/
 *.tar.gz
 *.Rcheck/
