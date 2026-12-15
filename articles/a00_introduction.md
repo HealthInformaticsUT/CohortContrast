@@ -10,19 +10,15 @@ to run the analysis and open the results.
 
 ## Installation
 
-The workflow below requires CohortContrast 1.1.0 or later. Install the
-current GitHub version:
+Install CohortContrast from CRAN:
 
 ``` r
 
-# install.packages("devtools")
-devtools::install_github("HealthInformaticsUT/CohortContrast")
+install.packages("CohortContrast")
 ```
 
-The released CRAN version is available with
-`install.packages("CohortContrast")`. Check
-`packageVersion("CohortContrast")` before following this guide; a 1.0.0
-installation does not include the named-comparison workflow.
+This guide requires **CohortContrast 1.1.0 or later**. Check your
+installed version with `packageVersion("CohortContrast")`.
 
 ## Load packages
 

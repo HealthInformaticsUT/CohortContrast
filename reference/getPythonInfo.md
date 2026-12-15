@@ -16,11 +16,12 @@ A list with Python configuration details
 ## Examples
 
 ``` r
-# \donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+if (FALSE) { # \dontrun{
+# Requires a reticulate-compatible Python installation.
+if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   getPythonInfo()
 }
-# }
+} # }
 ```

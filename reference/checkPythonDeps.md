@@ -18,11 +18,13 @@ minimum.
 ## Examples
 
 ``` r
-# \donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+if (FALSE) { # \dontrun{
+# Run after choosing the Python environment used by the Viewer.
+if (interactive() &&
+    requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   checkPythonDeps()
 }
-# }
+} # }
 ```

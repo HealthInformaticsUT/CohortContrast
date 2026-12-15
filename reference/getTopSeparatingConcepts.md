@@ -90,8 +90,10 @@ with \[precomputeSummary()\] when needed.
 if (requireNamespace("nanoparquet", quietly = TRUE)) {
   summaryPath <- system.file("example", "st", "lc500s", package = "CohortContrast")
 
-  top_auto <- getTopSeparatingConcepts(summaryPath, n = 5, k = "auto")
-  top_k3 <- getTopSeparatingConcepts(summaryPath, n = 5, k = 3)
+  top_auto <- getTopSeparatingConcepts(summaryPath, n = 5, k = "auto",
+                                       precomputeIfNeeded = FALSE)
+  top_k3 <- getTopSeparatingConcepts(summaryPath, n = 5, k = 3,
+                                     precomputeIfNeeded = FALSE)
 
   head(top_auto)
   head(top_k3)

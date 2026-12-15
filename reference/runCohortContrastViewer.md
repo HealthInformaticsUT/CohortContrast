@@ -67,7 +67,8 @@ blocks until the server is stopped.
 ## Examples
 
 ``` r
-# \donttest{
+if (FALSE) { # \dontrun{
+# Requires a reticulate-compatible Python installation and Viewer dependencies.
 if (interactive() &&
     requireNamespace("reticulate", quietly = TRUE) &&
     requireNamespace("processx", quietly = TRUE) &&
@@ -84,5 +85,5 @@ if (interactive() &&
     stopCohortContrastViewer()
   }
 }
-# }
+} # }
 ```

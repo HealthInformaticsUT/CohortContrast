@@ -10,19 +10,16 @@ patient groups in the Viewer.
 
 ## Installation
 
-The examples below use **CohortContrast 1.1.0 or later**, available from
-GitHub:
+Install CohortContrast from CRAN:
 
 ``` r
 
-# install.packages("devtools")
-devtools::install_github("HealthInformaticsUT/CohortContrast")
+install.packages("CohortContrast")
 library(CohortContrast)
 ```
 
-You can also install the CRAN release with
-`install.packages("CohortContrast")`. Check
-`packageVersion("CohortContrast")` before using the examples below.
+The examples below require **CohortContrast 1.1.0 or later**. Check your
+installed version with `packageVersion("CohortContrast")`.
 
 ## Usage
 
