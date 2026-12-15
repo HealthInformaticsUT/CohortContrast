@@ -111,8 +111,9 @@ The function pre-computes:
 }
 }
 \examples{
-\donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+\dontrun{
+# Requires a reticulate-compatible Python installation and Viewer dependencies.
+if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   deps <- checkPythonDeps()

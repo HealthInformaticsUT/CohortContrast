@@ -68,8 +68,9 @@ NULL
 #' @return Invisibly returns TRUE if configuration was successful.
 #'
 #' @examples
-#' \donttest{
-#' if (requireNamespace("reticulate", quietly = TRUE) &&
+#' \dontrun{
+#' # Requires a reticulate-compatible Python installation.
+#' if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
 #'     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
 #'   configurePython(createVenv = FALSE)
 #'   getPythonInfo()
@@ -164,8 +165,9 @@ configurePython <- function(pythonPath = NULL,
 #' @return A list with Python configuration details
 #'
 #' @examples
-#' \donttest{
-#' if (requireNamespace("reticulate", quietly = TRUE) &&
+#' \dontrun{
+#' # Requires a reticulate-compatible Python installation.
+#' if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
 #'     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
 #'   configurePython(createVenv = FALSE)
 #'   getPythonInfo()
@@ -271,8 +273,10 @@ installPythonDeps <- function(upgrade = FALSE, quiet = FALSE, user = NULL) {
 #'   \code{installed} is FALSE when Plotly or Kaleido is below its required minimum.
 #'
 #' @examples
-#' \donttest{
-#' if (requireNamespace("reticulate", quietly = TRUE) &&
+#' \dontrun{
+#' # Run after choosing the Python environment used by the Viewer.
+#' if (interactive() &&
+#'     requireNamespace("reticulate", quietly = TRUE) &&
 #'     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
 #'   configurePython(createVenv = FALSE)
 #'   checkPythonDeps()
@@ -488,7 +492,8 @@ installPythonDepsOffline <- function(packagesDir = NULL,
 #'   If FALSE, blocks until the server is stopped.
 #'
 #' @examples
-#' \donttest{
+#' \dontrun{
+#' # Requires a reticulate-compatible Python installation and Viewer dependencies.
 #' if (interactive() &&
 #'     requireNamespace("reticulate", quietly = TRUE) &&
 #'     requireNamespace("processx", quietly = TRUE) &&
@@ -683,7 +688,8 @@ runCohortContrastViewer <- function(dataDir = NULL,
 #' @return Invisibly returns TRUE if the server was stopped.
 #'
 #' @examples
-#' \donttest{
+#' \dontrun{
+#' # Requires a reticulate-compatible Python installation and Viewer dependencies.
 #' if (interactive() &&
 #'     requireNamespace("reticulate", quietly = TRUE) &&
 #'     requireNamespace("processx", quietly = TRUE) &&
@@ -818,8 +824,9 @@ stopCohortContrastViewer <- function() {
 #'   \item{activeComparison}{The active named view, when exporting a comparison study.}
 #'
 #' @examples
-#' \donttest{
-#' if (requireNamespace("reticulate", quietly = TRUE) &&
+#' \dontrun{
+#' # Requires a reticulate-compatible Python installation and Viewer dependencies.
+#' if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
 #'     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
 #'   configurePython(createVenv = FALSE)
 #'   deps <- checkPythonDeps()

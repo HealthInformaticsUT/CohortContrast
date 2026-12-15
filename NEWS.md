@@ -63,6 +63,8 @@
   histograms, concept-pair timing and first-occurrence summaries. Output status
   identifies written, skipped and failed tables; repeated exports remove stale
   comparison outputs.
+* Summary export manifests and returned file paths follow the final output
+  folder on Windows, including every comparison and occurrence view.
 * Pair timing always requires at least five actual patients, including when
   `minCellCount` is zero or one. Counts are never rounded up to establish support;
   unsupported counts and statistics are withheld. Pair medians and correlations

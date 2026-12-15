@@ -13,8 +13,9 @@ A list with Python configuration details
 Returns information about the current Python configuration for the CohortContrast Viewer.
 }
 \examples{
-\donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+\dontrun{
+# Requires a reticulate-compatible Python installation.
+if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   getPythonInfo()

@@ -77,8 +77,8 @@ concepts** to place `1st`, `2nd`, and later rows below each parent concept.
 Rows stay with their own concept, domain and abstraction level. This display
 option differs from selecting a numbered occurrence for the whole analysis.
 
-See the [ordinal-row example](../reference/figures/a03_dashboard_composite_ordinal.png)
-and [single-cluster example](../reference/figures/a03_dashboard_composite_cluster1.png).
+See the [ordinal-row example](https://healthinformaticsut.github.io/CohortContrast/reference/figures/a03_dashboard_composite_ordinal.png)
+and [single-cluster example](https://healthinformaticsut.github.io/CohortContrast/reference/figures/a03_dashboard_composite_cluster1.png).
 
 ### Find concepts that differ between clusters
 

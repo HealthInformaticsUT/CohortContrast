@@ -14,8 +14,10 @@ A data frame with package names and their installation status.
 Checks if all required Python packages are installed at compatible versions.
 }
 \examples{
-\donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+\dontrun{
+# Run after choosing the Python environment used by the Viewer.
+if (interactive() &&
+    requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   checkPythonDeps()

@@ -13,7 +13,8 @@ Invisibly returns TRUE if the server was stopped.
 Stops a running CohortContrast Viewer dashboard instance.
 }
 \examples{
-\donttest{
+\dontrun{
+# Requires a reticulate-compatible Python installation and Viewer dependencies.
 if (interactive() &&
     requireNamespace("reticulate", quietly = TRUE) &&
     requireNamespace("processx", quietly = TRUE) &&

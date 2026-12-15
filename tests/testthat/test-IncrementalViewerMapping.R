@@ -268,6 +268,51 @@ test_that("wire timing arrays keep null elements separate from null and empty ce
   expect_null(actual[[4]])
 })
 
+ivm_test_run_rscript <- function(rscript, script, input, output, error, env, timeout = 60) {
+  previous <- Sys.getenv(names(env), unset = NA_character_)
+  on.exit({
+    for (name in names(previous)) {
+      if (is.na(previous[[name]])) Sys.unsetenv(name)
+      else do.call(Sys.setenv, stats::setNames(list(previous[[name]]), name))
+    }
+  }, add = TRUE)
+  # Windows system2(env=) passes assignments as command arguments. Rscript
+  # expects its script there, so use inherited environment values on every OS.
+  do.call(Sys.setenv, as.list(env))
+  status <- suppressWarnings(system2(rscript, c("--vanilla", shQuote(script)),
+    stdin = input, stdout = output, stderr = error, timeout = timeout))
+  readOutput <- function(path) if (file.exists(path)) paste(readLines(path, warn = FALSE), collapse = "\n") else ""
+  list(status = status, stdout = readOutput(output), stderr = readOutput(error))
+}
+
+test_that("native Rscript inherits exact environment values and reads redirected stdin", {
+  io <- tempfile("incremental native io ")
+  dir.create(io)
+  on.exit(unlink(io, recursive = TRUE), add = TRUE)
+  script <- file.path(io, "child with spaces.R")
+  input <- file.path(io, "input with spaces.json")
+  output <- file.path(io, "stdout.txt")
+  error <- file.path(io, "stderr.txt")
+  writeLines(c(
+    "writeLines(c(Sys.getenv('CONTRAST_VIEWER_R_PACKAGE_DIR'),",
+    "  Sys.getenv('CONTRAST_VIEWER_R_LIBRARIES'), readLines(file('stdin'), warn = FALSE)))"
+  ), script)
+  writeLines("stdin reached the child", input)
+  env <- c(CONTRAST_VIEWER_R_PACKAGE_DIR = 'pin with spaces and "quotes"',
+    CONTRAST_VIEWER_R_LIBRARIES = '["library with spaces","C:/library"]')
+  previous <- Sys.getenv(names(env), unset = NA_character_)
+  rscript <- file.path(R.home("bin"), if (.Platform$OS.type == "windows") "Rscript.exe" else "Rscript")
+  result <- ivm_test_run_rscript(rscript, script, input, output, error, env)
+  expect_equal(result$status, 0L, info = result$stderr)
+  expect_identical(strsplit(result$stdout, "\n", fixed = TRUE)[[1]],
+    c(unname(env), "stdin reached the child"))
+  expect_identical(Sys.getenv(names(env), unset = NA_character_), previous)
+  writeLines("quit(status = 7L)", script)
+  failure <- ivm_test_run_rscript(rscript, script, input, output, error, env)
+  expect_equal(failure$status, 7L)
+  expect_identical(Sys.getenv(names(env), unset = NA_character_), previous)
+})
+
 test_that("real stdin Rscript returns exact comparison views without publishing files", {
   fixture <- comparison_fixture()
   study <- addComparison(addComparison(fixture$target, "self", comparatorData = fixture$self),
@@ -293,15 +338,14 @@ test_that("real stdin Rscript returns exact comparison views without publishing 
     writeLines(jsonlite::toJSON(value, auto_unbox = TRUE, na = "null", null = "null", digits = 17), input, useBytes = TRUE)
     old <- setwd(scratch)
     on.exit(setwd(old), add = TRUE)
-    status <- suppressWarnings(system2(rscript, c("--vanilla", shQuote(script)),
-      stdin = input, stdout = output, stderr = error, timeout = 60,
-      env = c(paste0("CONTRAST_VIEWER_R_PACKAGE_DIR=", shQuote(package)),
-        paste0("CONTRAST_VIEWER_R_LIBRARIES=", shQuote(jsonlite::toJSON(as.list(.libPaths()), auto_unbox = TRUE))))))
-    list(status = status, stdout = paste(readLines(output, warn = FALSE), collapse = "\n"),
-      stderr = paste(readLines(error, warn = FALSE), collapse = "\n"))
+    ivm_test_run_rscript(rscript, script, input, output, error,
+      env = c(CONTRAST_VIEWER_R_PACKAGE_DIR = package,
+        CONTRAST_VIEWER_R_LIBRARIES = jsonlite::toJSON(as.list(.libPaths()), auto_unbox = TRUE)))
   }
   result <- runNative(wire)
-  expect_equal(result$status, 0L, info = result$stderr)
+  if (result$status != 0L) stop("Native stdin Rscript exited with status ", result$status,
+    "; stderr: ", result$stderr, call. = FALSE)
+  expect_equal(result$status, 0L)
   response <- jsonlite::fromJSON(result$stdout, simplifyVector = FALSE)
   expect_true(response$success)
   expect_length(strsplit(trimws(result$stdout), "\n")[[1]], 1L)

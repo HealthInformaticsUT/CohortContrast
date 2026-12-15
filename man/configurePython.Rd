@@ -31,8 +31,9 @@ Sets up the Python environment for running the CohortContrast Viewer dashboard.
 This function can create a new virtual environment or use an existing Python installation.
 }
 \examples{
-\donttest{
-if (requireNamespace("reticulate", quietly = TRUE) &&
+\dontrun{
+# Requires a reticulate-compatible Python installation.
+if (interactive() && requireNamespace("reticulate", quietly = TRUE) &&
     (nzchar(Sys.which("python3")) || nzchar(Sys.which("python")))) {
   configurePython(createVenv = FALSE)
   getPythonInfo()

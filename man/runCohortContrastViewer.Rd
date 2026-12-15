@@ -48,7 +48,8 @@ If background is TRUE, invisibly returns the process object.
 Launches the CohortContrast Viewer interactive dashboard.
 }
 \examples{
-\donttest{
+\dontrun{
+# Requires a reticulate-compatible Python installation and Viewer dependencies.
 if (interactive() &&
     requireNamespace("reticulate", quietly = TRUE) &&
     requireNamespace("processx", quietly = TRUE) &&

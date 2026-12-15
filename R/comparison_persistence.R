@@ -538,6 +538,35 @@ installComparisonDirectory <- function(stage, path) {
   if (!is.null(backup)) unlink(backup, recursive = TRUE, force = TRUE)
 }
 
+rebaseSummaryPaths <- function(value, from, to, windows = .Platform$OS.type == "windows") {
+  # Files may already have moved, so compare paths lexically rather than
+  # normalizing nonexistent staging files. Windows accepts both separators.
+  canonical <- function(path) if (windows) chartr("\\", "/", path) else path
+  from <- sub("/+$", "", canonical(from))
+  to <- sub("/+$", "", canonical(to))
+  key <- function(path) if (windows) tolower(path) else path
+  fromKey <- key(from)
+  prefix <- paste0(fromKey, "/")
+  rebase <- function(item) {
+    if (is.list(item)) {
+      result <- lapply(item, rebase)
+      attributes(result) <- attributes(item)
+      return(result)
+    }
+    if (is.character(item)) {
+      paths <- canonical(item)
+      keys <- key(paths)
+      valid <- !is.na(paths)
+      exact <- valid & keys == fromKey
+      inside <- valid & startsWith(keys, prefix)
+      item[exact] <- to
+      item[inside] <- paste0(to, substring(paths[inside], nchar(from) + 1L))
+    }
+    item
+  }
+  rebase(value)
+}
+
 precomputeComparisonSummary <- function(data, outputPath, options, includeOccurrenceViews = TRUE) {
   if (isTRUE(includeOccurrenceViews)) return(precomputeOccurrenceSummaries(data, outputPath, options))
   options$preserveTargetPopulation <- TRUE
@@ -634,13 +663,10 @@ precomputeComparisonSummary <- function(data, outputPath, options, includeOccurr
     occurrence_mode = if (is.null(data$occurrenceMode)) "all" else data$occurrenceMode)
   writeComparisonJson(manifest, file.path(stage, "comparison_manifest.json"))
   installComparisonDirectory(stage, outputPath)
-  remapFiles <- function(files) lapply(files, function(path) {
-    if (!is.character(path) || length(path) != 1L) return(path)
-    if (startsWith(path, stage)) paste0(outputPath, substring(path, nchar(stage) + 1L)) else path
-  })
+  results <- rebaseSummaryPaths(results, stage, outputPath)
+  rootMetadata <- rebaseSummaryPaths(rootMetadata, stage, outputPath)
   for (name in names(results)) {
     results[[name]]$outputPath <- file.path(outputPath, "comparisons", name)
-    results[[name]]$files <- remapFiles(results[[name]]$files)
   }
   result <- results[[active]]
   result$outputPath <- outputPath
@@ -703,39 +729,17 @@ precomputeOccurrenceSummaries <- function(data, outputPath, options) {
   manifest$occurrence_views <- stats::setNames(as.list(paste0("occurrences/", modes)), modes)
   writeComparisonJson(manifest, file.path(stage, "comparison_manifest.json"))
   installComparisonDirectory(stage, outputPath)
-  remapPaths <- function(value) {
-    if (is.list(value)) {
-      result <- lapply(value, remapPaths)
-      attributes(result) <- attributes(value)
-      return(result)
-    }
-    if (is.character(value)) {
-      selected <- !is.na(value) & startsWith(value, paste0(stage, "/"))
-      value[selected] <- paste0(outputPath, substring(value[selected], nchar(stage) + 1L))
-    }
-    value
-  }
-  result <- remapPaths(views[[occurrence]])
+  views <- rebaseSummaryPaths(views, stage, outputPath)
   prefix <- file.path(outputPath, "occurrences", occurrence)
-  projectPaths <- function(value) {
-    if (is.list(value)) {
-      result <- lapply(value, projectPaths)
-      attributes(result) <- attributes(value)
-      return(result)
-    }
-    if (is.character(value)) {
-      selected <- !is.na(value) & startsWith(value, paste0(prefix, "/"))
-      value[selected] <- paste0(outputPath, substring(value[selected], nchar(prefix) + 1L))
-    }
-    value
-  }
-  result <- projectPaths(result)
+  result <- rebaseSummaryPaths(views[[occurrence]], prefix, outputPath)
+  metadata <- rebaseSummaryPaths(metadata, stage, outputPath)
+  metadata <- rebaseSummaryPaths(metadata, prefix, outputPath)
   result$outputPath <- outputPath
   result$metadata <- metadata
   result$status <- metadata$export_status
   result$manifest <- manifest
   result$occurrenceMode <- occurrence
-  result$occurrenceViews <- remapPaths(views)
+  result$occurrenceViews <- views
   result$files$comparison_manifest <- file.path(outputPath, "comparison_manifest.json")
   if (!is.null(result$files$csv)) result$files$csv <- file.path(outputPath, paste0(basename(outputPath), ".csv"))
   result
